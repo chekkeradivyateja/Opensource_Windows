@@ -27,6 +27,7 @@ Only real results are listed here. Tested on **one PC**:
 | OSS Flow window v0.3.0 | sharp at 150 % display scaling (DPI aware; window check reports 150 %, all tabs fit); Terminal here on the Single file tab; window icon | PASS (window check script + checked on screen by the trainer) |
 | Shortcuts v0.3.0 | `Make_Shortcuts.cmd`: desktop + Start menu shortcuts start pythonw.exe / cmd.exe with icons; OSS Flow pinned to the taskbar and started from the pin | PASS (checked on screen by the trainer) |
 | Terminal v0.3.0 | title "OSS Flow Terminal", prompt `OSS Flow <folder>`, tools still from the bundle (`MSYSTEM=UCRT64`) | PASS |
+| Release ZIP v0.4.0 | 442,643,009 bytes, SHA-256 `e20c1a92…6364be3aeb`, built from a clean staging copy (no `tmp` test files, no launcher `__pycache__`); offline install with `install_oss_flow.cmd --zip` into a new folder: SHA-256 PASS, unpack PASS, launcher self-test 53/53 PASS (390 s in all); installed launcher and trainee guide identical to the repo | PASS |
 | Release ZIP v0.3.0 | 442,629,579 bytes, SHA-256 `6ab1bc80…529bcd27`; offline install with `install_oss_flow.cmd --zip` into a new folder: SHA-256 PASS, unpack PASS, launcher self-test 53/53 PASS (238 s in all); new files present, no test files | PASS |
 | Release ZIP v0.2.0 | 442,607,824 bytes, SHA-256 `e245caf6…b3eea46`; offline install with `install_oss_flow.cmd --zip` into a new folder: SHA-256 PASS, unpack PASS, launcher self-test 53/53 PASS (174 s in all) | PASS |
 

@@ -16,10 +16,10 @@ rem                     backup name (your projects are never touched)
 rem ==========================================================================
 
 rem ----- release settings: the only lines to change for a new release -----
-set "VERSION=v0.3.0"
-set "ZIP_NAME=oss_flow_windows_v0.3.0.zip"
-set "DOWNLOAD_BASE=https://github.com/chekkeradivyateja/Opensource_Windows/releases/download/v0.3.0"
-set "ZIP_SHA256=6ab1bc806131af7af676d91e53787532fe409f9b5df9d95713a6b123529bcd27"
+set "VERSION=v0.4.0"
+set "ZIP_NAME=oss_flow_windows_v0.4.0.zip"
+set "DOWNLOAD_BASE=https://github.com/chekkeradivyateja/Opensource_Windows/releases/download/v0.4.0"
+set "ZIP_SHA256=e20c1a9228972521111da6c8ff2e68c2d9497eed9c18e27d5a902a6364be3aeb"
 set "DEFAULT_DIR=C:\oss_flow_bundle"
 set "MIN_FREE_GB=3"
 set "MIN_BUILD=17134"
