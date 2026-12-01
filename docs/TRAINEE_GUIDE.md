@@ -105,6 +105,9 @@ run `make sim` in the terminal, and then open the coverage report from the launc
      chosen file's folder (Single file tab).
 6. The bottom line always shows the real command, for example `Command used: make regress`.
    Type the same command in the terminal and you get the same result.
+   On its left, the **status** in coloured text: `| READY |` grey, `| RUNNING 12 s |` blue (seconds count up),
+   `| DONE (30 s) |` green, `| DONE 3 warnings |` amber, `| DONE 1 error/fail line in the output |` or
+   `| FAILED exit 2 |` red, `| STOPPED |` grey after **Stop**.
 7. **Results open in tabs below the buttons**, inside the same window:
 
    | Tab | Shows |
@@ -112,7 +115,7 @@ run `make sim` in the terminal, and then open the coverage report from the launc
    | **Console** | live output of the running step |
    | **Log** | the simulation log of the last run (fills in automatically after Simulate) |
    | **Report** | lint report, synthesis statistics, full flow report |
-   | **Coverage** | code coverage (overall, per module, per instance) and functional coverage (covergroup → coverpoint / cross → every bin with its hit count, HIT green / MISSED red; covergroup % = average of its coverpoints, as in VCS/Questa), coloured green / amber / red. **Double-click any row** (line, toggle, branch, expr, a module, a covergroup, a coverpoint, a bin) for a details window: every point with hits, file:line, missed first, "Show missed only"; double-click a point to open that line in gvim |
+   | **Coverage** | code coverage (overall, per module, per instance) and functional coverage (covergroup → coverpoint / cross → every bin with its hit count, HIT green / MISSED red; covergroup % = average of its coverpoints, as in VCS/Questa), coloured green / amber / red. **Double-click any row** (line, toggle, branch, expr, a module, a covergroup, a coverpoint, a bin) for a details table (centred columns, striped rows): every bin or point with its hits and file:line, missed first, "Show missed only", click a column title to sort; double-click a row to open that line in gvim |
    | **Schematic** / **FSM** | RTL or gate schematic and the FSM diagram as pictures, with zoom |
    | **Waveform** | built-in VCD viewer: pick signals on the left, **Zoom in/out/Fit**, scroll, click in the waves for a cursor with values. **Open in Surfer** for FST files, big files or more features |
 

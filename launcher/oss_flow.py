@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 
 BUNDLE = Path(__file__).resolve().parent.parent
@@ -39,6 +40,7 @@ FLOW_NAMES = {"design": "Design flow (Verilog)", "sv": "SystemVerilog verificati
 TARGET_RE = re.compile(r"^([A-Za-z0-9_][A-Za-z0-9_-]*)\s*:(?!=)", re.M)
 SIM_SUFFIX_RE = re.compile(r"_(VCS|Questa|QUESTA|questa|vcs|VERILATOR|Verilator|verilator|IUS|Xcelium|XCELIUM)$")
 TEST_TARGET_RE = re.compile(r"(?i)^(tc|test|testcase)_?\d+$")
+ANSI_RE = re.compile(r"\x1b(\[[0-9;?]*[A-Za-z]|\][^\x07]*\x07|[()][A-Z0-9])")
 
 
 def tool_env():
@@ -982,41 +984,73 @@ def gui():
             open_cov_details(title, pts)
 
         def open_cov_details(title, pts):
+            """Table of every coverage point behind a Coverage-tab row: missed first, striped rows,
+            sortable columns, double-click opens the source line in gvim."""
             win = tk.Toplevel(root)
             win.title("Coverage details: " + title)
-            win.geometry("{}x{}".format(px(1000), px(560)))
+            win.geometry("{}x{}".format(px(1000), px(580)))
             win.transient(root)
+            functional = all(p["type"] == "covergroup" for p in pts)
             hit, tot = sum(p["count"] > 0 for p in pts), len(pts)
-            ttk.Label(win, text="{}:   {} of {} hit ({:.1f} %),   {} missed".format(
-                title, hit, tot, 100.0 * hit / tot, tot - hit)).pack(anchor="w", padx=8, pady=(8, 2))
-            only = tk.BooleanVar(value=False)
-            tv = ttk.Treeview(win, columns=("status", "count", "where", "what", "hier"), show="headings")
-            for col, text, w, anchor in (("status", "Status", 90, "w"), ("count", "Hits", 70, "e"),
-                                         ("where", "File : line", 230, "w"), ("what", "Point", 330, "w"),
-                                         ("hier", "Where in the design", 260, "w")):
-                tv.heading(col, text=text)
-                tv.column(col, width=px(w), anchor=anchor)
+            head = ttk.Frame(win)
+            head.pack(fill="x", padx=8, pady=(8, 2))
+            ttk.Label(head, text=title, font=("Segoe UI", 11, "bold")).pack(anchor="w")
+            ttk.Label(head, text="{} of {} hit  ({:.1f} %)      {} missed".format(
+                hit, tot, 100.0 * hit / tot, tot - hit)).pack(anchor="w")
+            style = ttk.Style(win)
+            style.configure("Details.Treeview", rowheight=px(24))
+            style.configure("Details.Treeview.Heading", font=("Segoe UI", 10, "bold"))
+            if functional:
+                cols = (("status", "Status", 90, "w"), ("count", "Hits", 70, "e"), ("cp", "Coverpoint / cross", 220, "w"),
+                        ("bin", "Bin", 260, "w"), ("where", "File : line", 200, "w"))
+            else:
+                cols = (("status", "Status", 90, "w"), ("count", "Hits", 70, "e"), ("kind", "Type", 80, "w"),
+                        ("what", "Point", 300, "w"), ("where", "File : line", 200, "w"), ("inst", "Instance", 220, "w"))
+            grid = ttk.Frame(win)           # table + scrollbars (packed below the header lines)
+            tv = ttk.Treeview(grid, columns=[c[0] for c in cols], show="headings", style="Details.Treeview")
             tv.tag_configure("good", foreground="#1a7f37")
             tv.tag_configure("low", foreground="#c62828")
+            tv.tag_configure("odd", background="#eef2f7")
+            tv.tag_configure("even", background="#ffffff")
 
-            def what(p):
-                if p["bin"] and p["hier"].endswith("." + p["bin"]):
-                    cp = p["hier"][:-len(p["bin"]) - 1].rpartition(".")[2]
-                    return "{} : bin {}".format(cp, p["bin"])
-                return "{} {}".format(p["type"], p["desc"]).strip()
+            def values(p):
+                status = "hit" if p["count"] else "MISSED"
+                where = "{}:{}".format(Path(p["file"]).name, p["line"])
+                if functional:
+                    cp = p["hier"][:-len(p["bin"]) - 1].rpartition(".")[2] if p["bin"] else ""
+                    kind = "cross" if p["bin"].startswith("<") else "coverpoint"
+                    return (status, p["count"], "{} ({})".format(cp, kind), p["bin"], where)
+                return (status, p["count"], p["type"], p["desc"], where, p["hier"])
 
-            rows = {}
+            rows, order = {}, {"key": None, "rev": False}
+            only = tk.BooleanVar(value=False)
 
             def fill():
                 tv.delete(*tv.get_children())
                 rows.clear()
-                for p in sorted(pts, key=lambda p: (p["count"] > 0, p["file"], p["line"])):
+                data = sorted(pts, key=lambda p: (p["count"] > 0, p["file"], p["line"]))
+                if order["key"] is not None:
+                    i = order["key"]
+                    data.sort(key=lambda p: (values(p)[i] if not isinstance(values(p)[i], str) else values(p)[i].lower()),
+                              reverse=order["rev"])
+                n = 0
+                for p in data:
                     if only.get() and p["count"]:
                         continue
-                    iid = tv.insert("", "end", tags=("good",) if p["count"] else ("low",), values=(
-                        "hit" if p["count"] else "MISSED", p["count"],
-                        "{}:{}".format(Path(p["file"]).name, p["line"]), what(p), p["hier"]))
+                    iid = tv.insert("", "end", values=values(p),
+                                    tags=("good" if p["count"] else "low", "odd" if n % 2 else "even"))
                     rows[iid] = p
+                    n += 1
+                shown.set("{} rows shown".format(n))
+
+            def sort_by(i):
+                order["rev"] = (not order["rev"]) if order["key"] == i else False
+                order["key"] = i
+                fill()
+
+            for i, (col, text, w, anchor) in enumerate(cols):
+                tv.heading(col, text=text, anchor="center", command=lambda i=i: sort_by(i))
+                tv.column(col, width=px(w), anchor="center", stretch=col in ("bin", "what", "inst"))
 
             def open_src(event):
                 p = rows.get(tv.identify_row(event.y))
@@ -1028,13 +1062,22 @@ def gui():
                 else:
                     info("Source file not found: {}".format(src))
 
-            ttk.Checkbutton(win, text="Show missed only", variable=only, command=fill).pack(anchor="w", padx=8)
-            ttk.Label(win, text="Missed points are listed first. Double-click a row to open the source line in gvim.",
+            bar = ttk.Frame(win)
+            bar.pack(fill="x", padx=8)
+            shown = tk.StringVar()
+            ttk.Checkbutton(bar, text="Show missed only", variable=only, command=fill).pack(side="left")
+            ttk.Label(bar, textvariable=shown, foreground="#555555").pack(side="left", padx=12)
+            ttk.Label(win, text="Missed first. Click a column title to sort. Double-click a row to open the source line in gvim.",
                       foreground="#555555").pack(anchor="w", padx=8)
-            ys = ttk.Scrollbar(win, orient="vertical", command=tv.yview)
-            tv.configure(yscrollcommand=ys.set)
-            ys.pack(side="right", fill="y", pady=4)
-            tv.pack(fill="both", expand=True, padx=(8, 0), pady=4)
+            grid.pack(fill="both", expand=True, padx=8, pady=4)
+            ys = ttk.Scrollbar(grid, orient="vertical", command=tv.yview)
+            xs = ttk.Scrollbar(grid, orient="horizontal", command=tv.xview)
+            tv.configure(yscrollcommand=ys.set, xscrollcommand=xs.set)
+            tv.grid(row=0, column=0, sticky="nsew")
+            ys.grid(row=0, column=1, sticky="ns")
+            xs.grid(row=1, column=0, sticky="ew")
+            grid.rowconfigure(0, weight=1)
+            grid.columnconfigure(0, weight=1)
             tv.bind("<Double-1>", open_src)
             fill()
             cov_state["last_details"] = (win, tv)
@@ -1428,12 +1471,28 @@ def gui():
         clean_text.set("Clean file outputs" if on_single else "Clean project (make clean)")
     show_panel()
 
-    ttk.Label(bottom, textvariable=cmd_var).pack(side="left")
+    # status badge first (left), buttons (right), then the command line, which is the part cut off when long
+    badge = ttk.Label(bottom, text="|  READY  |", foreground="#6b7280", font=("Segoe UI", 10, "bold"))
+    badge.pack(side="left", padx=(0, 10))
     ttk.Button(bottom, text="Stop", command=lambda: stop()).pack(side="right")
     ttk.Button(bottom, textvariable=clean_text, command=lambda: clean_current()).pack(side="right", padx=4)
     ttk.Button(bottom, text="Clear (all result tabs)", command=lambda: current_panel().clear_all()).pack(side="right")
     ttk.Button(bottom, textvariable=theme_text, command=lambda: toggle_theme()).pack(side="right", padx=4)
-    ttk.Label(bottom, textvariable=status_var).pack(side="right", padx=10)
+    ttk.Label(bottom, textvariable=cmd_var).pack(side="left", fill="x", expand=True)
+    BADGE = {"ready": "#6b7280", "running": "#1f6feb", "stopping": "#b26a00", "done": "#1a7f37",
+             "warn": "#b26a00", "fail": "#c62828", "stopped": "#6b7280"}
+
+    def set_status(kind, text):
+        """Bottom-left status in coloured text: READY grey, RUNNING blue, DONE green, warnings amber,
+        FAILED / error lines red."""
+        status_var.set(text)
+        badge.config(text="|  {}  |".format(text), foreground=BADGE[kind])
+
+    def tick_running(started):
+        """While a command runs: RUNNING with the elapsed time, updated every second."""
+        if state.get("run_started") == started and state.get("running"):
+            set_status("running", "RUNNING  {} s".format(int(time.time() - started)))
+            root.after(1000, lambda: tick_running(started))
 
     # ---- console theme (dark / light), remembered per user
     SETTINGS = Path(ENV["HOME"]) / ".oss_flow_settings.json"
@@ -1510,8 +1569,10 @@ def gui():
         run_dir = where or state["run"]
         shown = shell or "make " + args
         cmd_var.set("Command used: {}   (in {})".format(shown, run_dir))
-        status_var.set("Running ...")
-        state["lines"] = []
+        started = time.time()
+        state.update(lines=[], n_warn=0, n_bad=0, running=True, run_started=started)
+        set_status("running", "RUNNING  0 s")
+        root.after(1000, lambda: tick_running(started))
         out.insert("end", "\n$ {}\n".format(shown), "cmd")
         out.see("end")
 
@@ -1520,7 +1581,8 @@ def gui():
                 proc, job = start_make(run_dir, args, shell=shell)
                 state["proc"], state["job"], state["stopped"] = proc, job, False
                 for line in proc.stdout:
-                    q.put(("line", line.rstrip("\r\n")))
+                    # drop terminal control codes (e.g. from 'clear' or coloured tool output)
+                    q.put(("line", ANSI_RE.sub("", line.rstrip("\r\n"))))
                 rc = proc.wait()
                 job.close()
                 q.put(("done", (rc, after, done)))
@@ -1536,17 +1598,32 @@ def gui():
                 out = state["panel"].out
                 if kind == "line":
                     state["lines"].append(data)
-                    out.insert("end", data + "\n", line_tag(data))
+                    tag = line_tag(data)
+                    if tag == "warn":
+                        state["n_warn"] = state.get("n_warn", 0) + 1
+                    elif tag == "bad":
+                        state["n_bad"] = state.get("n_bad", 0) + 1
+                    out.insert("end", data + "\n", tag)
                     out.see("end")
                 else:
                     rc, after, done = data
                     state["proc"] = None
+                    state["running"] = False
+                    secs = int(time.time() - state.get("run_started", time.time()))
                     if state.get("stopped"):
-                        status_var.set("Stopped by you")
+                        set_status("stopped", "STOPPED  after {} s".format(secs))
                         out.insert("end", "== stopped by you (all tool processes ended) ==\n", "warn")
                         out.see("end")
                         continue
-                    status_var.set("Finished: PASS (exit 0)" if rc == 0 else "Finished: FAIL (exit {})".format(rc))
+                    nb, nw = state.get("n_bad", 0), state.get("n_warn", 0)
+                    if rc != 0:
+                        set_status("fail", "FAILED  exit {}  ({} s)".format(rc, secs))
+                    elif nb:
+                        set_status("fail", "DONE  {} error/fail line{} in the output  ({} s)".format(nb, "s" if nb > 1 else "", secs))
+                    elif nw:
+                        set_status("warn", "DONE  {} warning{}  ({} s)".format(nw, "s" if nw > 1 else "", secs))
+                    else:
+                        set_status("done", "DONE  ({} s)".format(secs))
                     out.insert("end", "== exit {} ==\n".format(rc), "good" if rc == 0 else "bad")
                     out.see("end")
                     for k, v in coverage_from(state["lines"]).items():
@@ -1628,7 +1705,7 @@ def gui():
         if state["proc"] and state.get("job"):
             state["stopped"] = True
             state["job"].kill()          # ends make, compiler, simulation: the whole run
-            status_var.set("Stopping ...")
+            set_status("stopping", "STOPPING ...")
 
     # ---- files and viewers
     def open_with(program, path):
@@ -2111,7 +2188,24 @@ def gui():
                 rows = tv.get_children()
                 print("    details '{}': {} rows, {} missed, first row {}".format(
                     title, len(rows), sum(p["count"] == 0 for p in pts), list(tv.item(rows[0], "values"))[:4]))
+                shot(win, "details_{}".format(probes.index(iid)))
                 win.destroy()
+
+        def shot(w, name):
+            """Maintainer check only (OSSFLOW_GUI_SMOKE_SHOT=<folder>): save a screenshot of a window."""
+            folder = os.environ.get("OSSFLOW_GUI_SMOKE_SHOT")
+            if not folder:
+                return
+            w.attributes("-topmost", True)
+            w.lift()
+            w.update()
+            time.sleep(0.4)
+            w.update()
+            x, y, wd, ht = w.winfo_rootx(), w.winfo_rooty(), w.winfo_width(), w.winfo_height()
+            ps = ("Add-Type -AssemblyName System.Drawing; $b=New-Object System.Drawing.Bitmap {2},{3}; "
+                  "$g=[System.Drawing.Graphics]::FromImage($b); $g.CopyFromScreen({0},{1},0,0,$b.Size); "
+                  "$b.Save('{4}'); $g.Dispose(); $b.Dispose()").format(x, y, wd, ht, str(Path(folder) / (name + ".png")))
+            subprocess.run(["powershell", "-NoProfile", "-Command", ps], creationflags=NO_WINDOW)
 
         for d in os.environ["OSSFLOW_GUI_SMOKE"].split(";"):
             if d:
@@ -2160,7 +2254,6 @@ def gui():
                         test_var.get(), reg_var.get(), target_var.get(), seed_var.get()))
                     print("  Note:", [w.cget("text") for w in res_btn_row.winfo_children() if isinstance(w, ttk.Label)])
                     if os.environ.get("OSSFLOW_GUI_SMOKE_MAKE_RUN"):
-                        import time
                         if not state.get("pump_started"):
                             state["pump_started"] = True
                             root.after(100, pump)
@@ -2169,11 +2262,18 @@ def gui():
                         n_exit = P.out.get("1.0", "end").count("== exit")
                         run_btn.invoke()
                         t_end = time.time() + 900
+                        t_shot = time.time() + 4
                         while P.out.get("1.0", "end").count("== exit") == n_exit and time.time() < t_end:
                             root.update()
                             time.sleep(0.05)
+                            if t_shot and time.time() > t_shot:
+                                print("  while running, badge:", status_var.get(), "| colour", str(badge.cget("foreground")))
+                                shot(root, "main_while_running")
+                                t_shot = None
                         root.update()
-                        print("  Run test pressed ->", cmd_var.get().split("   (in")[0], "|", status_var.get())
+                        print("  Run test pressed ->", cmd_var.get().split("   (in")[0], "| badge:", status_var.get(),
+                              "| colour", str(badge.cget("foreground")))
+                        shot(root, "main_after_run")
                         print("    Log tab:", P.viewers["log"]["var"].get().split("   (")[0],
                               "| Coverage tab:", P.cov_src.get().split("   (")[0], "| coverage rows:", len(P.cov_tree.get_children()))
                         waveform()
@@ -2204,7 +2304,6 @@ def gui():
         root.update()
         sdir = os.environ.get("OSSFLOW_GUI_SMOKE_SINGLE")
         if sdir:
-            import time
             if not state.get("pump_started"):
                 state["pump_started"] = True
                 root.after(100, pump)
