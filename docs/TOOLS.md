@@ -11,6 +11,7 @@ All versions are pinned. None is "latest". The licence column was read from the 
 | Graphviz | 16.1.2 | draws schematics and FSM diagrams (`dot`) | EPL-2.0 | graphviz.org official `windows_10_cmake_Release_Graphviz-16.1.2-win64.zip`, SHA-256 `0924501672e796e05d3b6dd402d518e352ed28e9329dc668f40ce52357aa9f4b` (= published) |
 | Surfer | 0.7.0 | waveform viewer (VCD, FST) | EUPL-1.2 | gitlab.com/surfer-project/surfer `surfer_win_v0.7.0.zip`, SHA-256 `4fbb0ad93e1aa958f6944c036a8d01b36b267a96e7f904683317235cd041fc24` |
 | UVM | IEEE 1800.2-2020, Accellera 2020.3.1 | UVM class library | Apache-2.0 | github.com/verilator/uvm @ `656f20d087370a7c742e00188d20bbf30fa95339` (archive SHA-256 `fd28a1b0a789376dd83c3903f4f06cc38d4e5969f64062bea36da8e88c0c07b8`), 2 lines patched (see below) |
+| sv2v | 0.0.13 | converts SystemVerilog RTL to Verilog, so Yosys can synthesize it (design projects with `HDL = systemverilog`) | BSD-3-Clause | github.com/zachjs/sv2v release v0.0.13 `sv2v-Windows.zip`, SHA-256 `5fd5ae5177d88999e333db21cdfa1796e60e557586df10bc0bdd378b94e9eb71` |
 | lcov / genhtml | 1.16 | HTML line-coverage report | GPL-2.0-or-later | MSYS2 `lcov` 1~1.16-2 (+ perl-json 4.11-2, perl-perlio-gzip 0.20-9) |
 | GCC / g++ | 16.2.0 | compiles the C++ that Verilator generates | GPL-3.0-or-later WITH GCC-exception-3.1 | MSYS2 `mingw-w64-ucrt-x86_64-gcc` 16.2.0-7 |
 | GNU make | 4.4.1 | runs the Makefiles | GPL-3.0 | MSYS2 `make` 4.4.1-3 |

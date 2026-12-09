@@ -10,16 +10,18 @@ rem
 rem  Options (from a terminal):
 rem    --check          check this PC only; changes nothing
 rem    --zip FILE       install from a local copy of the ZIP (offline / USB)
+rem  A ZIP of this release in the same folder as this installer (shared drive,
+rem  USB stick) is used automatically: double-click works without internet.
 rem    --dir PATH       install folder (default C:\oss_flow_bundle; no spaces)
 rem    --uninstall      remove the shortcuts and move the tools folder to a
 rem                     backup name (your projects are never touched)
 rem ==========================================================================
 
 rem ----- release settings: the only lines to change for a new release -----
-set "VERSION=v0.4.0"
-set "ZIP_NAME=oss_flow_windows_v0.4.0.zip"
-set "DOWNLOAD_BASE=https://github.com/chekkeradivyateja/Opensource_Windows/releases/download/v0.4.0"
-set "ZIP_SHA256=e20c1a9228972521111da6c8ff2e68c2d9497eed9c18e27d5a902a6364be3aeb"
+set "VERSION=v0.5.0"
+set "ZIP_NAME=oss_flow_windows_v0.5.0.zip"
+set "DOWNLOAD_BASE=https://github.com/chekkeradivyateja/Opensource_Windows/releases/download/v0.5.0"
+set "ZIP_SHA256=c55626deb33e8fccb7c4dd4863b95f33a60b24a3a913d88fa4eea8b9db9320ac"
 set "DEFAULT_DIR=C:\oss_flow_bundle"
 set "MIN_FREE_GB=3"
 set "MIN_BUILD=17134"
@@ -31,6 +33,8 @@ rem  OSSFLOW_TEST_OFFLINE, OSSFLOW_NO_PAUSE, OSSFLOW_NO_SHORTCUTS
 rem -------------------------------------------------------------------------
 if defined OSSFLOW_TEST_SHA set "ZIP_SHA256=%OSSFLOW_TEST_SHA%"
 
+rem the installer's own folder, saved before 'shift' changes %0
+set "SELFDIR=%~dp0"
 set "MODE=install"
 set "DIR=%DEFAULT_DIR%"
 set "LOCALZIP="
@@ -45,6 +49,9 @@ if /i "%~1"=="/?"     goto usage
 echo Unknown option: %~1
 goto usage
 :args_done
+rem The ZIP of this release next to the installer (shared drive / USB stick) is used automatically.
+set "ZIP_NEXT="
+if not defined LOCALZIP if exist "%SELFDIR%%ZIP_NAME%" (set "LOCALZIP=%SELFDIR%%ZIP_NAME%" & set "ZIP_NEXT=1")
 
 for /f "usebackq delims=" %%t in (`powershell -NoProfile -NonInteractive -Command "Get-Date -Format yyyyMMdd_HHmmss"`) do set "STAMP=%%t"
 if not defined STAMP set "STAMP=%RANDOM%%RANDOM%"
@@ -115,7 +122,7 @@ call :say "3. Getting the tools ZIP and checking it (before anything is changed)
 if defined LOCALZIP (
   set "ZIP=%LOCALZIP%"
   set "SRC=local file"
-  call :say "  Using local file: !ZIP!"
+  if defined ZIP_NEXT (call :say "  Using the ZIP next to the installer, no download: !ZIP!") else (call :say "  Using local file: !ZIP!")
 ) else (
   set "SRC=%DOWNLOAD_BASE%/%ZIP_NAME%"
   set "DLDIR=%TEMP%\oss_flow_download"
@@ -431,7 +438,7 @@ echo.
 echo Usage: install_oss_flow.cmd [--check] [--zip FILE] [--dir PATH] [--uninstall]
 echo   (no option)   install OSS Flow %VERSION% into %DEFAULT_DIR%
 echo   --check       check this PC only; changes nothing
-echo   --zip FILE    install from a local ZIP (offline)
+echo   --zip FILE    install from a local ZIP (offline); a ZIP next to the installer is used automatically
 echo   --dir PATH    install into another folder (no spaces)
 echo   --uninstall   remove shortcuts; move the tools folder to a backup name
 exit /b 2

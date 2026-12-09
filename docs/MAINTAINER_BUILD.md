@@ -1,6 +1,6 @@
 # How the release bundle is built (for the trainer/maintainer)
 
-Trainees do **not** need this page. It records how `oss_flow_windows_v0.4.0.zip` was made so it can be
+Trainees do **not** need this page. It records how `oss_flow_windows_v0.5.0.zip` was made so it can be
 rebuilt or updated.
 
 ## 1. Build PC
@@ -22,6 +22,7 @@ Before installing anything, check the package list with `pacman -S --print`. Pin
 | Surfer | `https://gitlab.com/api/v4/projects/42073614/packages/generic/surfer/v0.7.0/surfer_win_v0.7.0.zip` | `4fbb0ad93e1aa958f6944c036a8d01b36b267a96e7f904683317235cd041fc24` |
 | Graphviz | `https://gitlab.com/api/v4/projects/4207231/packages/generic/graphviz-releases/16.1.2/windows_10_cmake_Release_Graphviz-16.1.2-win64.zip` | `0924501672e796e05d3b6dd402d518e352ed28e9329dc668f40ce52357aa9f4b` |
 | gvim | `https://github.com/vim/vim-win32-installer/releases/download/v9.2.1398/gvim_9.2.1398_x64.zip` | `0161b9deb47f10c788e9965e1b2ca96604a2b0aed9e68b99c562ba806d8f3566` |
+| sv2v | `https://github.com/zachjs/sv2v/releases/download/v0.0.13/sv2v-Windows.zip` | `5fd5ae5177d88999e333db21cdfa1796e60e557586df10bc0bdd378b94e9eb71` (unzip; copy the files of `sv2v-Windows\` into `opt\sv2v\`) |
 
 UVM patch: see [TOOLS.md](TOOLS.md#uvm-patch-windows-and-verilator). After applying it, check that undoing the
 rename gives back the original file's SHA-256.
@@ -31,7 +32,7 @@ rename gives back the original file's SHA-256.
 ```
 oss_flow_bundle\
   usr\  ucrt64\  etc\  tmp\  var\tmp\   copy of the MSYS2 folders, trimmed (see below)
-  opt\uvm\  opt\surfer\  opt\graphviz\  opt\gvim\
+  opt\uvm\  opt\surfer\  opt\graphviz\  opt\gvim\  opt\sv2v\
   launcher\oss_flow.py   OSS_Flow.cmd   Verification_Terminal.cmd
   templates\  examples\  docs\  licenses\  VERSIONS.txt
 ```
@@ -52,7 +53,7 @@ Left out when copying (with robocopy `/XD` and `/XF`):
 ## 4. Start scripts
 
 `Verification_Terminal.cmd` sets these for its own window only:
-- `PATH` = `opt\surfer; opt\graphviz\bin; ucrt64\bin; usr\bin; System32`
+- `PATH` = `opt\surfer; opt\graphviz\bin; opt\sv2v; ucrt64\bin; usr\bin; System32`
 - `MSYSTEM=UCRT64`, `CHERE_INVOKING=1`, `MSYS2_PATH_TYPE=inherit` (MSYSTEM must stay: /etc/profile uses it to
   put `ucrt64in` on PATH)
 - `MSYS2_PS1` = prompt `OSS Flow <folder>` and window title `OSS Flow Terminal` (instead of MSYS2's `UCRT64`)

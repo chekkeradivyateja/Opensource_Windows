@@ -9,11 +9,15 @@ import os
 import queue
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import threading
 import time
+import zlib
 from pathlib import Path
+from struct import error as struct_error
+from zlib import error as zlib_error
 
 BUNDLE = Path(__file__).resolve().parent.parent
 BASH = BUNDLE / "usr" / "bin" / "bash.exe"
@@ -21,25 +25,47 @@ GVIM = BUNDLE / "opt" / "gvim" / "vim" / "vim92" / "gvim.exe"
 SURFER = BUNDLE / "opt" / "surfer" / "surfer.exe"
 TERMINAL_CMD = BUNDLE / "Verification_Terminal.cmd"
 EXAMPLES = BUNDLE / "examples"
+DOCS = BUNDLE / "docs"
+VERSIONS_TXT = BUNDLE / "VERSIONS.txt"
+DESIGN_PROJECT_MK = BUNDLE / "templates" / "design_project" / "Makefile"   # New project > Design project (empty)
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 NEW_CONSOLE = getattr(subprocess, "CREATE_NEW_CONSOLE", 0)
 
 COV_KINDS = ("line", "toggle", "branch", "expr", "covergroup")
 COV_RE = re.compile(r"^\s*(line|toggle|branch|expr|covergroup)\s*:\s*([\d.]+)%")
 TESTS_RE = re.compile(r"^TESTS\s*[:?]?=\s*(.*)$", re.M)
-EXAMPLE_INFO = {
-    "design_seq_det": "Design flow (Verilog .v): sim, waves, lint, synth, schematic, FSM",
-    "counter": "Basic SystemVerilog: tests TC1/TC2, waves, coverage, synth",
-    "sv_project": "SystemVerilog verification: tests, SVA, coverage, waves, synth",
-    "uvm_project": "UVM verification: UVM tests, coverage, waves, synth",
-}
+# New project: the choices in this order (example folder, text). "custom" = your own empty folders.
+NEW_PROJECTS = [
+    ("design_new", "Design project (empty): your own Verilog / SystemVerilog design and testbench"),
+    ("design_alu", "Design (Verilog .v): 8-bit ALU - simulate, waveform, lint, synthesis, schematic"),
+    ("design_seq_det", "FSM based design (Verilog .v): sequence detector - the same, plus the FSM diagram"),
+    ("sv_project", "SV testbench (SystemVerilog): tests, SVA, coverage, waveform, synthesis"),
+    ("uvm_project", "UVM testbench: UVM tests, coverage, waveform, synthesis"),
+    ("custom", "Your own folders (empty project): type the folder names below"),
+]
 FLOW_NAMES = {"design": "Design flow (Verilog)", "sv": "SystemVerilog verification",
               "uvm": "UVM verification", "basic": "Basic SystemVerilog (TC1, TC2 tests)",
-              "make": "Your Makefile (tests and regressions read from it)"}
+              "make": "Your Makefile (tests and regressions read from it)",
+              "none": "No Makefile yet (looked in sim/, simdir/ and the project folder)"}
+# Project type: decides which run options are shown (Seed, Verbosity, UVM test names)
+KIND_NAMES = {"design": "Design (Verilog)", "sv": "SV testbench", "uvm": "UVM testbench"}
 # targets of a Makefile line "name:" (not "name := value"); simulator-specific variants are hidden
 TARGET_RE = re.compile(r"^([A-Za-z0-9_][A-Za-z0-9_-]*)\s*:(?!=)", re.M)
 SIM_SUFFIX_RE = re.compile(r"_(VCS|Questa|QUESTA|questa|vcs|VERILATOR|Verilator|verilator|IUS|Xcelium|XCELIUM)$")
-TEST_TARGET_RE = re.compile(r"(?i)^(tc|test|testcase)_?\d+$")
+# test targets of a Makefile: TC1, test2, testcase_3, run_test, run_test1, run_sim2, run_tb1, run_class, run1 ...
+# (not the helper targets: compile, report, coverage, regression, clean ...)
+TEST_TARGET_RE = re.compile(r"(?i)^(tc_?\d+\w*|tests?(_?\w+)?|testcase\w*|run_\w+|run\d+)$")
+NOT_TEST_RE = re.compile(r"(?i)(regress|report|cov|clean|cmp|compile|build|lint|synth|wave|html|help|verdi|^lib$|_lib$)")
+SKIP_DIR_RE = re.compile(r"^(obj_|\.|__pycache__)|_(html|annot|bins)$")
+# a source position in tool output: "../rtl/alu.sv:12:", "%Error: tb.sv:3:5:", "[Makefile:126: sim]"
+SRC_REF_RE = re.compile(r"((?:[A-Za-z]:[\\/])?(?:[\w.\-]+[\\/])*[\w\-.]*\.(?:sv|svh|v|vh|sva|vhd|vhdl|f|mk)|Makefile)[:(](\d+)")
+def tidy_refs(line):
+    """File paths in tool messages, shown tidy: '../rtl\\../rtl\\alu.sv:3' -> '../rtl/alu.sv:3'."""
+    if "\\" not in line and "/." not in line:
+        return line
+    return SRC_REF_RE.sub(lambda m: os.path.normpath(m.group(1)).replace("\\", "/") + line[m.end(1):m.end()], line)
+
+
 ANSI_RE = re.compile(r"\x1b(\[[0-9;?]*[A-Za-z]|\][^\x07]*\x07|[()][A-Z0-9])")
 
 
@@ -48,7 +74,7 @@ def tool_env():
     env = dict(os.environ)
     sysroot = env.get("SystemRoot", r"C:\Windows")
     env["PATH"] = ";".join([
-        str(BUNDLE / "opt" / "surfer"), str(BUNDLE / "opt" / "graphviz" / "bin"),
+        str(BUNDLE / "opt" / "surfer"), str(BUNDLE / "opt" / "graphviz" / "bin"), str(BUNDLE / "opt" / "sv2v"),
         str(BUNDLE / "ucrt64" / "bin"), str(BUNDLE / "usr" / "bin"),
         sysroot + r"\System32", sysroot, sysroot + r"\System32\WindowsPowerShell\v1.0"])
     env["MSYSTEM"] = "UCRT64"
@@ -82,7 +108,8 @@ def detect(project):
     text = (run_dir / "Makefile").read_text(errors="replace")
     if re.search(r"^TC%:", text, re.M):
         return "basic", run_dir
-    if not re.search(r"^run\s*:", text, re.M):
+    # the bundled SV/UVM Makefiles have run, regress and cov; any other Makefile: its own targets
+    if not all(re.search(r"^{}\s*:".format(t), text, re.M) for t in ("run", "regress", "cov")):
         return "make", run_dir
     if "UVM_HOME" in text:
         return "uvm", run_dir
@@ -98,6 +125,78 @@ def make_targets(run_dir):
             continue
         names.append(name)
     return names
+
+
+def is_test_target(name):
+    return bool(TEST_TARGET_RE.match(name)) and not NOT_TEST_RE.search(name)
+
+
+def make_var(text, var):
+    """Value of 'VAR = value' (also ?=, :=) in a Makefile text, or ''."""
+    m = re.search(r"^{}\s*[:?]?=[ \t]*(\S*)".format(re.escape(var)), text, re.M)
+    return m.group(1) if m else ""
+
+
+def target_recipe(text, target):
+    """The command lines (starting with a tab) under 'target:' in a Makefile text."""
+    m = re.search(r"^{}\s*:(?!=)[^\n]*\n((?:\t[^\n]*(?:\n|$))*)".format(re.escape(target)), text, re.M)
+    return m.group(1) if m else ""
+
+
+def uvm_test_of(text, target):
+    """UVM test class a Makefile target runs: +UVM_TESTNAME=<name> in its commands, or a variable
+    TEST.. given to it (e.g. $(call run_tc,1,$(TEST1)) with TEST1 = ram_single_addr_test). '' if none."""
+    rec = target_recipe(text, target)
+    m = re.search(r"UVM_TESTNAME=(\$\(\w+\)|\w+)", rec)
+    names = [m.group(1)] if m else ["$({})".format(v) for v in re.findall(r"\$\((TEST\w*|TC\w*)\)", rec)]
+    for n in names:
+        v = make_var(text, n[2:-1]) if n.startswith("$(") else n
+        if re.match(r"^[A-Za-z_]\w*$", v or ""):
+            return v
+    return ""
+
+
+def verbosity_var(text):
+    """Name of the Makefile variable for the UVM verbosity (VERBOSITY or UVM_VERBOSITY), or ''."""
+    return next((v for v in ("VERBOSITY", "UVM_VERBOSITY")
+                 if re.search(r"^{}\s*[:?]?=".format(v), text, re.M)), "")
+
+
+def guess_kind(flow, run_dir):
+    """Project type from the flow and the Makefile: design, sv or uvm."""
+    if flow in ("design", "uvm"):
+        return flow
+    if flow in ("sv", "basic"):
+        return "sv"
+    text = makefile_text(run_dir) if run_dir else ""
+    if re.search(r"UVM_HOME|UVM_TESTNAME|uvm_pkg|uvmrun", text):
+        return "uvm"
+    if text and "verilator" not in text.lower() and re.search(r"iverilog|vrun", text):
+        return "design"
+    return "sv"
+
+
+def project_folders(top, limit=400):
+    """Folders of a project, relative ('.' = the project folder), without build/report folders."""
+    top = Path(top)
+    out = ["."]
+    for dp, dns, _ in os.walk(top):
+        dns[:] = sorted(d for d in dns if not SKIP_DIR_RE.search(d))
+        rel = Path(dp).relative_to(top).as_posix()
+        if rel != ".":
+            out.append(rel)
+        if len(out) >= limit:
+            break
+    return out
+
+
+def folder_error(rel):
+    """'' if rel is a usable folder path inside a project (a/b/c, or . for the project folder), else the reason."""
+    parts = [p for p in re.split(r"[\\/]+", rel.strip()) if p not in ("", ".")]
+    for p in parts:
+        if p == ".." or not re.match(r"^[A-Za-z0-9_][\w.-]*$", p) or ":" in p:
+            return "Folder names: letters, digits, _ . - only (no spaces, no ..). Use / for a folder inside a folder."
+    return ""
 
 
 def make_simulator(run_dir):
@@ -149,6 +248,15 @@ def has_target(run_dir, target):
     return re.search(r"^{}\s*:".format(re.escape(target)), makefile_text(run_dir), re.M) is not None
 
 
+def basic_tb_skipped(run_dir):
+    """Basic Makefile whose TB line reads only ../tb/*.sv: the .v testbench files it skips."""
+    m = re.search(r"^TB\s*[:?]?=(.*)$", makefile_text(run_dir), re.M)
+    if not m or "*.v" in m.group(1) or "*.sv" not in m.group(1):
+        return []
+    tb = Path(run_dir).parent / "tb"
+    return sorted(f.name for f in tb.glob("*.v")) if tb.is_dir() else []
+
+
 def shell_command(run_dir, cmd):
     """bash --login -c 'cd <dir> && <cmd>' with the bundle's tools."""
     script = "cd {} && {}".format(shq(str(run_dir).replace("\\", "/")), cmd)
@@ -173,15 +281,45 @@ def file_kind(path):
 
 
 KIND_TOOL = {"Verilog": "vrun", "SystemVerilog": "svrun", "UVM": "uvmrun"}
+PKG_RE = re.compile(r"^\s*package\s+[A-Za-z_]", re.M)
 
 
-def single_file_command(path, lint=False, extra="", mode="", kind=None):
+def order_single_files(paths):
+    """Several files for the Single file tab: packages first (they must be compiled before their users)."""
+    def is_pkg(p):
+        try:
+            return bool(PKG_RE.search(Path(p).read_text(errors="replace")))
+        except OSError:
+            return False
+    paths = [str(Path(p)) for p in paths]
+    return [p for p in paths if is_pkg(p)] + [p for p in paths if not is_pkg(p)]
+
+
+def path_key(p):
+    """One spelling per file (this Python mixes forward and back slashes in paths)."""
+    return str(p).replace("\\", "/").lower()
+
+
+def files_kind(paths):
+    """UVM if one file uses UVM, else SystemVerilog if one file is not plain Verilog, else Verilog."""
+    kinds = {file_kind(p) for p in paths}
+    return next(k for k in ("UVM", "SystemVerilog", "Verilog") if k in kinds or k == "Verilog")
+
+
+def single_file_command(path, lint=False, extra="", mode="", kind=None, more=()):
     """vrun (Verilog), svrun (SystemVerilog/SVA) or uvmrun (UVM) for one file, like 'vcs file.sv -R'.
-    mode: '' = compile + simulate, 'compile' = compile only, 'sim' = simulate the last compile."""
+    mode: '' = compile + simulate, 'compile' = compile only, 'sim' = simulate the last compile.
+    more: other files compiled with it (named relative to the first file's folder)."""
     p = Path(path)
     tool = KIND_TOOL[kind or file_kind(p)]
     flag = " --lint" if lint else (" --" + mode if mode else "")
-    cmd = "{} {}{}".format(tool, shq(p.name), flag)
+    names = [p.name]
+    for m in more:
+        try:
+            names.append(os.path.relpath(str(m), str(p.parent)).replace("\\", "/"))
+        except ValueError:                      # another drive
+            names.append(str(Path(m)).replace("\\", "/"))
+    cmd = "{} {}{}".format(tool, " ".join(shq(n) for n in names), flag)
     if extra.strip():
         cmd += " " + extra.strip()
     return p.parent, cmd
@@ -261,6 +399,12 @@ def coverage_from(lines):
     return found
 
 
+def min_sec(secs):
+    """Elapsed time as min:sec, e.g. 0:07, 1:32, 12:05."""
+    secs = max(int(secs), 0)
+    return "{}:{:02d}".format(secs // 60, secs % 60)
+
+
 def line_tag(line):
     low = line.lower()
     if "%error" in low or "assertion failed" in low or "fail" in low or "error:" in low:
@@ -337,13 +481,193 @@ def module_skeleton(name, is_tb, ext):
     return "module {n} (\n  input  {w} clk,\n  input  {w} rst_n\n);\n\nendmodule\n".format(n=name, w=wire)
 
 
-def file_rule_error(flow, where, ext):
-    """The Makefiles find files by extension; refuse combinations they would silently ignore."""
-    if flow == "design" and ext != ".v":
+def file_rule_error(flow, where, ext, reads_sv=False):
+    """The Makefiles find files by extension; refuse combinations they would silently ignore.
+    reads_sv: a design project made with New project (its Makefile reads .v and .sv)."""
+    if flow == "design" and ext not in (".v",) + ((".sv", ".svh", ".vh") if reads_sv else ()):
         return "The Design flow (Icarus) reads .v files only. Choose .v."
     if flow in ("sv", "uvm", "basic") and where == "tb" and ext != ".sv":
         return "In this flow testbench files must be .sv (the Makefile reads tb/*.sv). Choose .sv."
     return ""
+
+
+# ------------------------------------------------------------------ project explorer: modules and hierarchy
+HDL_EXTS = (".v", ".sv")
+HDL_INC_EXTS = (".vh", ".svh")
+MOD_DECL_RE = re.compile(r"\b(module|macromodule|program|interface)\s+(?:(?:automatic|static)\s+)?([A-Za-z_]\w*)")
+MOD_END = {"module": "endmodule", "macromodule": "endmodule", "program": "endprogram", "interface": "endinterface"}
+COMMENT_RE = re.compile(r'"(?:\\.|[^"\\\n])*"|//[^\n]*|/\*.*?\*/', re.S)
+IDENT_RE = re.compile(r"[A-Za-z_]\w*")
+
+
+def strip_comments(text):
+    """Comments and the text inside strings become spaces (line numbers stay right)."""
+    def blank(m):
+        s = m.group(0)
+        return '"' + " " * (len(s) - 2) + '"' if s.startswith('"') else re.sub(r"[^\n]", " ", s)
+    return COMMENT_RE.sub(blank, text)
+
+
+def skip_parens(text, i):
+    """text[i] == '(' -> index just after the matching ')', or -1."""
+    depth = 0
+    for j in range(i, len(text)):
+        if text[j] == "(":
+            depth += 1
+        elif text[j] == ")":
+            depth -= 1
+            if depth == 0:
+                return j + 1
+    return -1
+
+
+def skip_ws(text, i):
+    while i < len(text) and text[i].isspace():
+        i += 1
+    return i
+
+
+def scan_modules(files):
+    """{module: {file, line, kind, ports, insts: [(instance, module, line)]}} for the given .v/.sv files.
+    An instance is: module name, optional #(...), instance name, optional [range], '('."""
+    mods, bodies = {}, {}
+    for f in files:
+        try:
+            text = strip_comments(Path(f).read_text(errors="replace"))
+        except OSError:
+            continue
+        pos = 0
+        while True:
+            m = MOD_DECL_RE.search(text, pos)
+            if not m:
+                break
+            kind, name = m.groups()
+            end = text.find(MOD_END[kind], m.end())
+            end = len(text) if end < 0 else end
+            i = skip_ws(text, m.end())
+            while text.startswith("import", i):                  # module m import p::*; (...)
+                k = text.find(";", i)
+                i = skip_ws(text, k + 1) if 0 < k < end else end
+            if text.startswith("#", i):                          # parameter list #( ... )
+                i = skip_ws(text, i + 1)
+                if text.startswith("(", i):
+                    i = max(skip_parens(text, i), i + 1)
+                i = skip_ws(text, i)
+            ports = False
+            if text.startswith("(", i):
+                close = skip_parens(text, i)
+                ports = bool(text[i + 1:close - 1].strip()) if close > 0 else True
+                i = close if close > 0 else i
+            semi = text.find(";", i)
+            body_start = semi + 1 if 0 <= semi < end else i
+            if name not in mods:                                 # the first definition wins
+                mods[name] = {"file": str(f), "line": text.count("\n", 0, m.start(2)) + 1, "kind": kind,
+                              "ports": ports, "insts": []}
+                bodies[name] = (text, body_start, end)
+            pos = end + 1
+    if not mods:
+        return mods
+    known = re.compile(r"\b(" + "|".join(re.escape(n) for n in sorted(mods, key=len, reverse=True)) + r")\b")
+    for name, (text, start, end) in bodies.items():
+        for m in known.finditer(text, start, end):
+            if m.start() > 0 and text[m.start() - 1] in ".$`'":   # a.b, $name, `define, 'name
+                continue
+            i = skip_ws(text, m.end())
+            if text.startswith("#", i):
+                i = skip_ws(text, i + 1)
+                if not text.startswith("(", i):
+                    continue
+                i = skip_parens(text, i)
+                if i < 0:
+                    continue
+                i = skip_ws(text, i)
+            im = IDENT_RE.match(text, i)
+            if not im:
+                continue
+            j = skip_ws(text, im.end())
+            if text.startswith("[", j):                          # instance array u[3:0]
+                k = text.find("]", j)
+                j = skip_ws(text, k + 1) if k > 0 else j
+            if text.startswith("(", j) and m.group(1) != name:
+                mods[name]["insts"].append((im.group(0), m.group(1), text.count("\n", 0, m.start()) + 1))
+    return mods
+
+
+def module_roots(mods, names):
+    """Modules of names that no module of names instantiates (the tops of the hierarchy), sorted."""
+    used = {child for n in names for _, child, _ in mods[n]["insts"]}
+    return sorted(n for n in names if n not in used)
+
+
+def subtree_size(mods, name, seen=None):
+    seen = set() if seen is None else seen
+    if name in seen or name not in mods:
+        return 0
+    seen.add(name)
+    return 1 + sum(subtree_size(mods, c, seen) for _, c, _ in mods[name]["insts"])
+
+
+def guess_tops(mods, rtl_names, tb_names):
+    """(design top, testbench top) chosen the way a trainee would: the testbench top is a module in tb/
+    that nobody instantiates (no ports preferred); the design top is the design module it instantiates,
+    else the design module with the biggest hierarchy."""
+    tb_roots = module_roots(mods, [n for n in tb_names if mods[n]["kind"] != "interface"])
+    tb_roots.sort(key=lambda n: (mods[n]["ports"], not re.search(r"(?i)tb|test|bench|top", n), n))
+    tb_top = tb_roots[0] if tb_roots else ""
+    design = [c for _, c, _ in (mods[tb_top]["insts"] if tb_top else [])
+              if c in rtl_names and mods[c]["kind"] != "interface"]
+    if not design:
+        roots = module_roots(mods, [n for n in rtl_names if mods[n]["kind"] != "interface"])
+        roots.sort(key=lambda n: (-subtree_size(mods, n), n))
+        design = roots
+    return (design[0] if design else ""), tb_top
+
+
+MAKE_FILE_RE = re.compile(r"(?i)^(makefile.*|gnumakefile|.+\.mk|.+\.f)$")
+
+
+def make_files(folder, limit=50):
+    """Makefiles (and .mk include files, .f file lists) under folder, without build/output folders."""
+    out = []
+    folder = Path(folder)
+    if not folder.is_dir():
+        return out
+    for dp, dns, fns in os.walk(folder):
+        dns[:] = sorted(d for d in dns if not SKIP_DIR_RE.search(d) and not d.startswith(("svrun_", "obj_dir")))
+        for fn in sorted(fns):
+            if MAKE_FILE_RE.match(fn):
+                out.append(Path(dp) / fn)
+                if len(out) >= limit:
+                    return out
+    return out
+
+
+def hdl_files(folder, limit=400):
+    """.v/.sv files (and include files) under folder, without build/output folders."""
+    out = []
+    folder = Path(folder)
+    if not folder.is_dir():
+        return out
+    for dp, dns, fns in os.walk(folder):
+        dns[:] = sorted(d for d in dns if not SKIP_DIR_RE.search(d) and not d.startswith(("svrun_", "obj_dir")))
+        for fn in sorted(fns):
+            if fn.lower().endswith(HDL_EXTS + HDL_INC_EXTS) and fn != "oss_dump.v":
+                out.append(Path(dp) / fn)
+                if len(out) >= limit:
+                    return out
+    return out
+
+
+def set_make_var(makefile, var, value):
+    """Write 'VAR ?= value' into the Makefile (the line that sets VAR, else a new line at the top)."""
+    mk = Path(makefile)
+    text = mk.read_text(errors="replace")
+    rx = re.compile(r"(?m)^({}[ \t]*\??=)[^\n]*$".format(re.escape(var)))
+    if rx.search(text):
+        text = rx.sub(lambda m: "{} {}".format(m.group(1), value), text, count=1)
+    else:
+        text = "{} ?= {}\n".format(var, value) + text
+    mk.write_text(text, newline="\n")
 
 
 # ------------------------------------------------------------------ coverage reports (HTML)
@@ -515,18 +839,280 @@ def parse_vcd(path):
     return {"timescale": timescale or "1s", "end": end, "signals": signals, "changes": changes}
 
 
+FST_MAX_BYTES = 40 * 1024 * 1024
+
+
+def _uvarint(b, p):
+    """Unsigned LEB128 at b[p]: (value, next position)."""
+    v = s = 0
+    while True:
+        c = b[p]
+        p += 1
+        v |= (c & 0x7F) << s
+        s += 7
+        if c < 0x80:
+            return v, p
+
+
+def _svarint(b, p):
+    """Signed LEB128 at b[p]: (unsigned value, signed value, next position)."""
+    v, q = _uvarint(b, p)
+    bits = 7 * (q - p)
+    return v, (v - (1 << bits) if b[q - 1] & 0x40 else v), q
+
+
+def _lz4_block(src, size):
+    """LZ4 block format (no frame), as the FST writer uses it."""
+    dst = bytearray()
+    i, n = 0, len(src)
+    while i < n:
+        tok = src[i]
+        i += 1
+        lit = tok >> 4
+        if lit == 15:
+            while True:
+                c = src[i]
+                i += 1
+                lit += c
+                if c != 255:
+                    break
+        dst += src[i:i + lit]
+        i += lit
+        if i >= n:
+            break
+        off = src[i] | (src[i + 1] << 8)
+        i += 2
+        ml = tok & 15
+        if ml == 15:
+            while True:
+                c = src[i]
+                i += 1
+                ml += c
+                if c != 255:
+                    break
+        ml += 4
+        start = len(dst) - off
+        if off >= ml:
+            dst += dst[start:start + ml]
+        else:
+            for k in range(ml):
+                dst.append(dst[start + k])
+    if size and len(dst) != size:
+        raise ValueError("FST: bad LZ4 data")
+    return bytes(dst)
+
+
+FST_X_CHARS = "xzhuwl-?"
+
+
+def parse_fst(path):
+    """Read an FST file (the format Verilator writes) into the same form as parse_vcd()."""
+    path = Path(path)
+    if path.stat().st_size > FST_MAX_BYTES:
+        raise ValueError("{} is {:.0f} MB; the built-in viewer reads FST files up to {:.0f} MB. Use 'Open in Surfer'."
+                         .format(path.name, path.stat().st_size / 1e6, FST_MAX_BYTES / 1e6))
+    data = path.read_bytes()
+    u64 = lambda p: struct.unpack_from(">Q", data, p)[0]
+    timescale, blocks, hier = -9, [], None
+    pos = 0
+    while pos + 9 <= len(data):
+        btype, blen = data[pos], u64(pos + 1)
+        body = pos + 9                      # first byte after the length field
+        end = pos + 1 + blen
+        if blen < 8 or end > len(data):
+            break
+        if btype == 0:
+            timescale = struct.unpack_from(">b", data, body + 64)[0]
+        elif btype == 8:
+            blocks.append((body, end))
+        elif btype in (1, 5):
+            raise ValueError("{}: this FST version is not read by the built-in viewer; use 'Open in Surfer'."
+                             .format(path.name))
+        elif btype == 4:
+            hier = zlib.decompress(data[body + 8:end], 47)
+        elif btype == 6:
+            hier = _lz4_block(data[body + 8:end], u64(body))
+        elif btype == 7:
+            once, p = _uvarint(data, body + 8)
+            hier = _lz4_block(_lz4_block(data[p:end], once), u64(body))
+        pos = end
+    if hier is None:
+        raise ValueError("{}: no signal list found (the simulation may still be running).".format(path.name))
+    # ---- signal list
+    signals, widths, reals, scope = [], [], [], []
+    p, n = 0, len(hier)
+    while p < n:
+        tag = hier[p]
+        p += 1
+        if tag == 254:                       # scope: type, name, component
+            p += 1
+            e = hier.index(0, p)
+            scope.append(hier[p:e].decode(errors="replace"))
+            p = hier.index(0, e + 1) + 1
+        elif tag == 255:
+            if scope:
+                scope.pop()
+        elif tag == 252:                     # attribute: type, subtype, name, value
+            p = hier.index(0, p + 2) + 1
+            _, p = _uvarint(hier, p)
+        elif tag == 253:
+            pass
+        else:                                # variable: type, direction, name, width, alias
+            p += 1
+            e = hier.index(0, p)
+            name = hier[p:e].decode(errors="replace").replace(" ", "")
+            width, p = _uvarint(hier, e + 1)
+            alias, p = _uvarint(hier, p)
+            if alias == 0:
+                widths.append(width)
+                reals.append(tag in (3, 4, 20, 29))
+                alias = len(widths)
+            signals.append({"name": ".".join(scope + [name]), "width": max(width, 1), "id": str(alias)})
+    nh = len(widths)
+    changes = {str(h): ([], []) for h in range(1, nh + 1)}
+
+    def put(h, t, v):
+        tl, vl = changes[str(h)]
+        if vl and vl[-1] == v:
+            return
+        if tl and tl[-1] == t:
+            vl[-1] = v
+        else:
+            tl.append(t)
+            vl.append(v)
+    t_end = 0
+    for body, end in blocks:
+        # time table (at the end of the block)
+        tulen, tclen, tcount = u64(end - 24), u64(end - 16), u64(end - 8)
+        traw = data[end - 24 - tclen:end - 24]
+        traw = zlib.decompress(traw) if tclen != tulen else traw
+        times, t, q = [], 0, 0
+        for _ in range(tcount):
+            d, q = _uvarint(traw, q)
+            t += d
+            times.append(t)
+        if not times:
+            continue
+        t_end = max(t_end, times[-1])
+        # initial values
+        q = body + 24
+        bulen, q = _uvarint(data, q)
+        bclen, q = _uvarint(data, q)
+        _, q = _uvarint(data, q)
+        bits = data[q:q + bclen]
+        bits = zlib.decompress(bits) if bclen != bulen else bits
+        q += bclen
+        b = 0
+        for h in range(1, nh + 1):
+            w = widths[h - 1]
+            if reals[h - 1]:
+                put(h, times[0], repr(struct.unpack_from("<d", bits, b)[0]))
+                b += 8
+            elif w:
+                put(h, times[0], bits[b:b + w].decode().lower())
+                b += w
+        # waves: handle -> data offset (or alias of another handle)
+        maxh, q = _uvarint(data, q)
+        pack = chr(data[q])
+        wave_base = q
+        pos_end = end - 24 - tclen - 8
+        pos_start = pos_end - u64(pos_end)
+        offs, alias_of = [0] * (maxh + 1), [0] * (maxh + 1)
+        q, h, cum, prev_alias = pos_start, 1, 0, 0
+        while h <= maxh and q < pos_end:
+            uv, sv, q = _svarint(data, q)
+            if uv & 1 == 0:
+                h += uv >> 1
+            else:
+                val = sv >> 1
+                if val > 0:
+                    cum += val
+                    offs[h] = cum
+                elif val < 0:
+                    prev_alias = alias_of[h] = -val
+                else:
+                    alias_of[h] = prev_alias
+                h += 1
+        starts = sorted(set(o for o in offs if o))
+        ends = {s: (starts[i + 1] if i + 1 < len(starts) else pos_start - wave_base) for i, s in enumerate(starts)}
+        for h in range(1, min(maxh, nh) + 1):
+            src = h
+            if alias_of[h]:
+                src = alias_of[h]
+                src = src if offs[src] else src
+            o = offs[src] if src <= maxh else 0
+            if not o:
+                continue
+            a = wave_base + o
+            ulen, a2 = _uvarint(data, a)
+            raw = data[a2:wave_base + ends[o]]
+            if ulen:
+                if pack == "4":
+                    raw = _lz4_block(raw, ulen)
+                elif pack == "Z":
+                    raw = zlib.decompress(raw)
+                else:
+                    raise ValueError("{}: FST compression '{}' is not read by the built-in viewer; use 'Open in Surfer'."
+                                     .format(path.name, pack))
+            w, k, ti = widths[h - 1], 0, 0
+            if reals[h - 1]:
+                while k < len(raw):
+                    v, k = _uvarint(raw, k)
+                    ti += v >> 1
+                    put(h, times[ti], repr(struct.unpack_from("<d", raw, k)[0]))
+                    k += 8
+            elif w == 1:
+                while k < len(raw):
+                    v, k = _uvarint(raw, k)
+                    if v & 1:
+                        ti += v >> 4
+                        put(h, times[ti], FST_X_CHARS[(v >> 1) & 7])
+                    else:
+                        ti += v >> 2
+                        put(h, times[ti], "1" if v & 2 else "0")
+            elif w:
+                nb = (w + 7) // 8
+                while k < len(raw):
+                    v, k = _uvarint(raw, k)
+                    ti += v >> 1
+                    if v & 1:
+                        put(h, times[ti], raw[k:k + w].decode().lower())
+                        k += w
+                    else:
+                        x = int.from_bytes(raw[k:k + nb], "big") >> (nb * 8 - w)
+                        put(h, times[ti], format(x, "0{}b".format(w)))
+                        k += nb
+    units = {0: "1s", -1: "100ms", -2: "10ms", -3: "1ms", -4: "100us", -5: "10us", -6: "1us", -7: "100ns",
+             -8: "10ns", -9: "1ns", -10: "100ps", -11: "10ps", -12: "1ps", -13: "100fs", -14: "10fs", -15: "1fs"}
+    return {"timescale": units.get(timescale, "1ps"), "end": t_end, "signals": signals, "changes": changes}
+
+
 def vcd_value_at(times, values, t):
     import bisect
     i = bisect.bisect_right(times, t) - 1
     return values[i] if i >= 0 else "x"
 
 
-def fmt_vcd_value(v, width):
+RADIX_NAMES = {"hex": "Hex", "dec": "Unsigned decimal", "sdec": "Signed decimal", "bin": "Binary"}
+
+
+def fmt_vcd_value(v, width, radix="hex"):
+    """A bus value as text: hex (default), unsigned / signed decimal or binary."""
     if width <= 1 or not v:
         return v
     if set(v) <= {"0", "1"}:
-        return "{:X}".format(int(v, 2))
+        b = v.rjust(width, "0") if len(v) < width else v      # VCD leaves out leading zeros
+        n = int(b, 2)
+        if radix == "bin":
+            return b
+        if radix == "dec":
+            return str(n)
+        if radix == "sdec":
+            return str(n - (1 << len(b)) if b[0] == "1" else n)
+        return "{:X}".format(n)
     if "x" in v or "z" in v:
+        if radix == "bin":
+            return v.rjust(width, v[0] if v[0] in "xz" else "0")
         return v if len(v) <= 8 else ("x" if "x" in v else "z")
     return v
 
@@ -683,6 +1269,7 @@ def gui():
 
     proj_var = tk.StringVar(value="(no project yet: Browse or New project)")
     flow_var = tk.StringVar(value="")
+    kind_var = tk.StringVar(value="")   # Project type (KIND_NAMES text)
     test_var = tk.StringVar()
     seed_var = tk.StringVar(value="1")
     verb_var = tk.StringVar(value="UVM_MEDIUM")
@@ -724,82 +1311,250 @@ def gui():
         return win, frame
 
     # Two tabs: "Single file" (quick exercises, like vcs/qrun on one file) and "Project" (Makefile flows)
-    tabs = ttk.Notebook(root)
-    tabs.pack(fill="x", padx=8, pady=(8, 0))
-    single = ttk.Frame(tabs, padding=10)
+    # Window: status bar (bottom) | Design column (left, both tabs: Hierarchy + Processes, like ISE)
+    # | tabs and result tabs (right). 'main' is packed after the status bar, so the bar always shows.
+    # the Design column and the right side are in a split: drag the bar between them left / right,
+    # and the bar between Hierarchy and Processes up / down
+    main = ttk.Frame(root)
+    ttk.Style().configure("Sash", sashthickness=px(8), gripcount=12)
+    hpane = ttk.PanedWindow(main, orient="horizontal")
+    hpane.pack(fill="both", expand=True, padx=(8, 0), pady=(8, 0))
+    design_pane = ttk.PanedWindow(hpane, orient="vertical")
+    right_col = ttk.Frame(hpane)
+    hpane.add(design_pane, weight=0)
+    hpane.add(right_col, weight=1)
+    tabs = ttk.Notebook(right_col)
+    tabs.pack(fill="x", padx=8, pady=(0, 0))
+    single = ttk.Frame(tabs, padding=(4, 6))
     ptab = ttk.Frame(tabs, padding=(4, 6))
     tabs.add(single, text="  Single file  ")
     tabs.add(ptab, text="  Project  ")
 
     def fit_top(*_):
-        # the top area takes only the height of the selected tab, so the result tabs get the rest
+        # the top area takes the height of the taller tab (same on both tabs, so the result tabs never jump)
         root.update_idletasks()
-        sel = root.nametowidget(tabs.select())
-        tabs.configure(height=sel.winfo_reqheight())
-    tabs.bind("<<NotebookTabChanged>>", lambda e: (fit_top(), show_panel()))
+        tabs.configure(height=max(single.winfo_reqheight(), ptab.winfo_reqheight()))
+    tabs.bind("<<NotebookTabChanged>>", lambda e: (fit_top(), show_panel(), state.get("side_ready") and switch_side()))
 
+    # Single file tab: same layout as the Project tab (file row, type row, 1. Write code, 2. Run, 3. Results);
+    # its buttons are added after button() below, so they are also listed under Processes
     args_var = tk.StringVar(value="")
-    file_var = tk.StringVar(value="(no file yet: click New file... or Choose file...)")
-    kind_var = tk.StringVar(value="SystemVerilog")
+    file_var = tk.StringVar(value="(no file yet: New file or Choose file)")
+    skind_var = tk.StringVar(value="SystemVerilog")     # type of the single file (Project type is kind_var)
     srow1 = ttk.Frame(single)
-    srow1.pack(fill="x")
-    ttk.Button(srow1, text="New file...", command=lambda: new_single()).pack(side="left")
-    ttk.Button(srow1, text="Choose file...", command=lambda: choose_single()).pack(side="left", padx=6)
-    ttk.Label(srow1, textvariable=file_var, font=("Segoe UI", 10, "bold")).pack(side="left", padx=10)
-    ttk.Label(srow1, text="Type").pack(side="left", padx=(16, 4))
-    ttk.Combobox(srow1, textvariable=kind_var, values=["Verilog", "SystemVerilog", "UVM"], width=14,
-                 state="readonly").pack(side="left")
-    ttk.Label(srow1, text="Verilog = vrun (Icarus) | SystemVerilog = svrun | UVM = uvmrun",
-              foreground="#555555").pack(side="left", padx=8)
-    srow2 = ttk.Frame(single)
-    srow2.pack(fill="x", pady=(10, 0))
-    for text, cmd in (("Edit", lambda: single_edit()), ("Compile", lambda: single_run("compile")),
-                      ("Simulate", lambda: single_run("sim")), ("Lint", lambda: single_run("lint")),
-                      ("Waveform", lambda: single_waveform()), ("Coverage", lambda: single_coverage())):
-        ttk.Button(srow2, text=text, width=12, command=cmd).pack(side="left", padx=(0, 6))
-    ttk.Button(srow2, text="Terminal here", width=14,
+    srow1.pack(fill="x", padx=4)
+    ttk.Label(srow1, text="File").pack(side="left")
+    ttk.Entry(srow1, textvariable=file_var, state="readonly").pack(side="left", fill="x", expand=True, padx=6)
+    ttk.Button(srow1, text="Choose file", command=lambda: choose_single()).pack(side="left")
+    ttk.Button(srow1, text="New file", command=lambda: new_single()).pack(side="left", padx=4)
+    ttk.Button(srow1, text="Terminal here",
                command=lambda: terminal_here(Path(state["single"]).parent if state.get("single") else None)
-               ).pack(side="left", padx=(12, 0))
-    srow3 = ttk.Frame(single)
-    srow3.pack(fill="x", pady=(10, 0))
-    ttk.Label(srow3, text="Arguments").pack(side="left")
-    ttk.Entry(srow3, textvariable=args_var, width=44).pack(side="left", padx=6)
-    ttk.Label(srow3, text="optional, e.g. +UVM_TESTNAME=my_test   --waves   --cov", foreground="#555555").pack(side="left")
-    ttk.Label(single, foreground="#555555", justify="left", text=(
-        "Steps: New file (or Choose file) -> write the code in gvim and save (Ctrl+S) -> Compile -> Simulate -> Waveform / Coverage."
-        "  Choose the testbench file (initial with $display, or the UVM top).\n"
-        "Several files: use the terminal, e.g.  svrun counter.sv counter_tb.sv   or   uvmrun my_if.sv my_pkg.sv top.sv")
-              ).pack(anchor="w", pady=(10, 0))
+               ).pack(side="left")
+    skind_row = ttk.Frame(single)
+    skind_row.pack(fill="x", padx=4, pady=(6, 0))
+    ttk.Label(skind_row, text="File type").pack(side="left")
+    ttk.Combobox(skind_row, textvariable=skind_var, values=["Verilog", "SystemVerilog", "UVM"], width=18,
+                 state="readonly").pack(side="left", padx=6)
+    ttk.Label(skind_row, text="Verilog = vrun (Icarus)  |  SystemVerilog = svrun  |  UVM = uvmrun",
+              padding=(6, 0)).pack(side="left")
+    sbody = ttk.Frame(single, padding=(4, 0))
+    sbody.pack(fill="x")
+    s_write = ttk.LabelFrame(sbody, text="1. Write code (opens gvim; save with Ctrl+S, then click a Run button)", padding=6)
+    s_run = ttk.LabelFrame(sbody, text="2. Run", padding=6)
+    s_res = ttk.LabelFrame(sbody, text="3. Results", padding=6)
+    for frame in (s_write, s_run, s_res):
+        frame.pack(fill="x", pady=3)
+    s_args = ttk.Frame(s_run)
+    s_args.pack(fill="x")
+    ttk.Label(s_args, text="Arguments").pack(side="left")
+    ttk.Entry(s_args, textvariable=args_var, width=40).pack(side="left", padx=6)
+    ttk.Label(s_args, text="optional, e.g. +UVM_TESTNAME=my_test  --waves  --cov", foreground="#555555").pack(side="left")
+    srow2 = ttk.Frame(s_run)          # Compile / Simulate / Lint
+    srow2.pack(fill="x", pady=(6, 0))
+    s_res_row = ttk.Frame(s_res)
+    s_res_row.pack(fill="x")
+    ttk.Label(single, foreground="#555555", justify="left", padding=(4, 4, 0, 0), text=(
+        "Choose the testbench file (initial with $display, or the UVM top). Several files: use the terminal, "
+        "e.g.  svrun counter.sv counter_tb.sv")).pack(anchor="w")
 
     top = ttk.Frame(ptab)
     top.pack(fill="x", padx=4)
     ttk.Label(top, text="Project").pack(side="left")
     ttk.Entry(top, textvariable=proj_var, state="readonly").pack(side="left", fill="x", expand=True, padx=6)
     ttk.Button(top, text="Browse", command=lambda: browse()).pack(side="left")
+    recent_btn = ttk.Menubutton(top, text="Recent")
+    recent_menu = tk.Menu(recent_btn, tearoff=0)
+    recent_btn.configure(menu=recent_menu)
+    recent_btn.pack(side="left", padx=(4, 0))
     ttk.Button(top, text="New project", command=lambda: new_project()).pack(side="left", padx=4)
     ttk.Button(top, text="Terminal here", command=lambda: terminal_here()).pack(side="left")
-    ttk.Label(ptab, textvariable=flow_var, padding=(6, 4)).pack(anchor="w")
+    kind_row = ttk.Frame(ptab)
+    kind_row.pack(fill="x", padx=4, pady=(6, 0))
+    ttk.Label(kind_row, text="Project type").pack(side="left")
+    kind_box = ttk.Combobox(kind_row, textvariable=kind_var, values=list(KIND_NAMES.values()), width=18, state="readonly")
+    kind_box.pack(side="left", padx=6)
+    kind_box.bind("<<ComboboxSelected>>", lambda e: kind_changed())
+    ttk.Label(kind_row, textvariable=flow_var, padding=(6, 0)).pack(side="left")
 
     body = ttk.Frame(ptab, padding=(4, 0))
     body.pack(fill="x")
-    write_row = ttk.LabelFrame(body, text="1. Write code (opens gvim; save with Ctrl+S, then click a Run button)", padding=6)
-    run_row = ttk.LabelFrame(body, text="2. Run", padding=6)
-    res_row = ttk.LabelFrame(body, text="3. Results", padding=6)
+    right = body
+    # Design column: Hierarchy (modules, files, top modules) over Processes (double-click runs a step)
+    expl = ttk.LabelFrame(design_pane, text="Design: hierarchy", padding=4)
+    procs = ttk.LabelFrame(design_pane, text="Processes", padding=4)
+    design_pane.add(expl, weight=3)
+    design_pane.add(procs, weight=2)
+    ex_tree = ttk.Treeview(expl, show="tree", height=14, selectmode="browse")
+    ex_tree.column("#0", width=px(300), stretch=True)
+    ex_scroll = ttk.Scrollbar(expl, orient="vertical", command=ex_tree.yview)
+    ex_tree.configure(yscrollcommand=ex_scroll.set)
+    ex_btns = ttk.Frame(expl)
+    ex_btns.pack(side="bottom", fill="x", pady=(4, 0))
+    ex_scroll.pack(side="right", fill="y")
+    ex_tree.pack(side="left", fill="both", expand=True)
+    ex_tree.tag_configure("head", font=("Segoe UI", 9, "bold"))
+    ex_tree.tag_configure("top", foreground="#1565c0", font=("Segoe UI", 9, "bold"))
+    ex_tree.tag_configure("missing", foreground="#c62828")
+    ex_tree.tag_configure("file", foreground="#555555")
+    ex_tree.tag_configure("folder", foreground="#8a5a00", font=("Segoe UI", 9, "bold"))
+    ex_tree.tag_configure("make", foreground="#1565c0")
+    pr_tree = ttk.Treeview(procs, show="tree", height=10, selectmode="browse")
+    pr_tree.column("#0", width=px(300), stretch=True)
+    pr_scroll = ttk.Scrollbar(procs, orient="vertical", command=pr_tree.yview)
+    pr_tree.configure(yscrollcommand=pr_scroll.set)
+    ttk.Label(procs, text="double-click a process to run it", foreground="#555555").pack(side="bottom", anchor="w")
+    pr_scroll.pack(side="right", fill="y")
+    pr_tree.pack(side="left", fill="both", expand=True)
+    pr_tree.tag_configure("head", font=("Segoe UI", 9, "bold"))
+    pr_tree.tag_configure("ok", foreground="#1a7f37")
+    pr_tree.tag_configure("fail", foreground="#c62828")
+    pr_tree.tag_configure("running", foreground="#1f6feb")
+    write_row = ttk.LabelFrame(right, text="1. Write code (opens gvim; save with Ctrl+S, then click a Run button)", padding=6)
+    run_row = ttk.LabelFrame(right, text="2. Run", padding=6)
+    res_row = ttk.LabelFrame(right, text="3. Results", padding=6)
     for frame in (write_row, run_row, res_row):
         frame.pack(fill="x", pady=3)
     opts_row = ttk.Frame(run_row)
     btn_row = ttk.Frame(run_row)
+    des_row = ttk.Frame(run_row)        # Lint and the Yosys steps ("Check and synthesize" under Processes)
     cov_row = ttk.Frame(res_row)
     res_btn_row = ttk.Frame(res_row)
 
     bottom = ttk.Frame(root, padding=8)
     bottom.pack(side="bottom", fill="x")
+    main.pack(fill="both", expand=True)
     clean_text = tk.StringVar(value="Clean file outputs")
     theme_text = tk.StringVar(value="Dark console")
 
-    def make_results():
+    def line_tags(line, tag=None):
+        """Colour tag of an output line, plus 'link' when it names a source file and line."""
+        tag = line_tag(line) if tag is None else tag
+        if tag not in ("bad", "warn", "cmd"):
+            tag = (tag + " other").strip()
+        return tuple(t for t in (tag, "link" if SRC_REF_RE.search(line) else "") if t)
+
+    def find_src(name, side):
+        """The file a tool message names: relative to the run folder (or the single file's folder),
+        else the project file with that name."""
+        name = name.replace("\\", "/")
+        if side == "S":
+            bases = [Path(state["single"]).parent] if state.get("single") else []
+        else:
+            bases = [b for b in (state.get("run"), state.get("project")) if b]
+        for b in bases:
+            p = Path(os.path.normpath(str(Path(b) / name)))
+            if p.is_file():
+                return p
+        base_name = Path(name).name
+        for r in bases[-1:]:
+            for p in hdl_files(r) + make_files(r):
+                if p.name == base_name:
+                    return p
+        return None
+
+    def open_src_ref(txt, event, side):
+        idx = txt.index("@{},{}".format(event.x, event.y))
+        line = txt.get(idx + " linestart", idx + " lineend")
+        m = SRC_REF_RE.search(line)
+        if not m:
+            return "break"
+        p = find_src(m.group(1), side)
+        if p:
+            subprocess.Popen([str(GVIM), "+{}".format(m.group(2)), str(p)], cwd=str(p.parent), env=ENV)
+            cmd_var.set("Opened {} at line {} in gvim".format(p, m.group(2)))
+        else:
+            info("Could not find the file {} (named in this line) in the project.".format(m.group(1)))
+        return "break"
+
+    def add_find(bar, txt):
+        """Find box (Enter: next match, Shift+Enter: previous) and the 'Errors and warnings only' switch."""
+        box = ttk.Frame(bar)
+        box.pack(side="right", padx=(8, 2))
+        only = tk.BooleanVar(value=False)
+        ttk.Checkbutton(box, text="Errors and warnings only", variable=only,
+                        command=lambda: (txt.tag_configure("other", elide=only.get()), txt.see("end"))).pack(
+            side="right", padx=(8, 0))
+        count = tk.StringVar()
+        ttk.Label(box, textvariable=count, width=12, foreground="#555555").pack(side="right")
+        ttk.Button(box, text="Next", width=6, command=lambda: find(1)).pack(side="right", padx=1)
+        ttk.Button(box, text="Prev", width=6, command=lambda: find(-1)).pack(side="right", padx=1)
+        ent = ttk.Entry(box, width=22)
+        ent.pack(side="right", padx=2)
+        ttk.Label(box, text="Find").pack(side="right")
+        txt.tag_configure("found", background="#ffe066", foreground="#000000")
+        txt.tag_configure("found_now", background="#ff9f1a", foreground="#000000")
+        txt.tag_raise("found")
+        txt.tag_raise("found_now")
+
+        def find(step):
+            word = ent.get()
+            txt.tag_remove("found", "1.0", "end")
+            txt.tag_remove("found_now", "1.0", "end")
+            if not word:
+                count.set("")
+                return "break"
+            hits, at = [], "1.0"
+            while True:
+                at = txt.search(word, at, stopindex="end", nocase=True)
+                if not at:
+                    break
+                end = "{}+{}c".format(at, len(word))
+                if not txt.tag_nextrange("other", at, end) or not only.get():   # hidden lines are not found
+                    hits.append(at)
+                    txt.tag_add("found", at, end)
+                at = end
+            if not hits:
+                count.set("not found")
+                return "break"
+            cur = txt.index("insert")
+            if step > 0:
+                pick = next((h for h in hits if txt.compare(h, ">", cur)), hits[0])
+            else:
+                pick = next((h for h in reversed(hits) if txt.compare(h, "<", cur)), hits[-1])
+            txt.mark_set("insert", pick)
+            txt.tag_add("found_now", pick, "{}+{}c".format(pick, len(word)))
+            txt.see(pick)
+            count.set("{} of {}".format(hits.index(pick) + 1, len(hits)))
+            return "break"
+        ent.bind("<Return>", lambda e: find(1))
+        ent.bind("<Shift-Return>", lambda e: find(-1))
+        ent.bind("<Escape>", lambda e: (ent.delete(0, "end"), find(1)))
+        txt.find_entry = ent
+        txt.only_errors = only
+
+    def focus_find(event=None):
+        """Ctrl+F: the find box of the text tab in front (Console, Log or Report)."""
+        nb = state["panel"].nb
+        frame = root.nametowidget(nb.select())
+        t = next((w for w in frame.winfo_children() if isinstance(w, tk.Text)), None)
+        if t is not None and hasattr(t, "find_entry"):
+            t.find_entry.focus_set()
+            t.find_entry.select_range(0, "end")
+        return "break"
+
+    def make_results(side):
         # ---- result tabs below the buttons: Console, Log, Report, Coverage, Schematic, FSM, Waveform
-        outtabs = ttk.Notebook(root)
+        outtabs = ttk.Notebook(right_col)
         # packed by show_panel()
 
         def text_tab(title, with_bar=True):
@@ -816,10 +1571,16 @@ def gui():
             txt.pack(fill="both", expand=True)
             for tag, col in (("good", "#1a7f37"), ("bad", "#c62828"), ("warn", "#b26a00"), ("cmd", "#555555")):
                 txt.tag_configure(tag, foreground=col)
+            # lines with a source position (file:line) are underlined; double-click opens gvim there
+            txt.tag_configure("link", underline=True)
+            txt.tag_bind("link", "<Enter>", lambda e, t=txt: t.configure(cursor="hand2"))
+            txt.tag_bind("link", "<Leave>", lambda e, t=txt: t.configure(cursor="xterm"))
+            txt.tag_bind("link", "<Double-1>", lambda e, t=txt: open_src_ref(t, e, side))
+            add_find(bar, txt)
             outtabs.add(frame, text="  {}  ".format(title))
             return frame, bar, txt
 
-        con_f, _, out = text_tab("Console", with_bar=False)
+        con_f, _, out = text_tab("Console")
         viewers = {}
         for key, title in (("log", "Log"), ("report", "Report")):
             frame, bar, txt = text_tab(title)
@@ -846,7 +1607,8 @@ def gui():
             t.configure(state="normal")
             t.delete("1.0", "end")
             for line in data.splitlines():
-                t.insert("end", line + "\n", line_tag(line))
+                line = tidy_refs(line)
+                t.insert("end", line + "\n", line_tags(line))
             v["path"] = path
             v["var"].set("{}   ({})".format(path.name, path.parent))
             if select:
@@ -1193,15 +1955,29 @@ def gui():
         wv_file = tk.StringVar(value="No waveform loaded. Simulate with 'Save waveform' (VCD), then click Waveform.")
         wv_cur = tk.StringVar(value="")
         wv = {"data": None, "shown": [], "t0": 0.0, "scale": 1.0, "cursor": None, "path": None, "sel": None,
-              "unit_ps": 1.0}
+              "unit_ps": 1.0, "radix": {}, "marker": None}
         NAME_W, VAL_W, ROW_H, TOP_H = px(210), px(90), px(26), px(26)
         for text, cmd in (("Open VCD...", lambda: wv_open()), ("Zoom in", lambda: wv_zoom(2.0)),
                           ("Zoom out", lambda: wv_zoom(0.5)), ("Fit", lambda: wv_fit()),
                           ("Open in Surfer", lambda: wv["path"] and subprocess.Popen(
                               [str(SURFER), str(wv["path"])], cwd=str(Path(wv["path"]).parent), env=ENV))):
             ttk.Button(wbar, text=text, command=cmd).pack(side="left", padx=2)
-        ttk.Label(wbar, textvariable=wv_cur, foreground="#c62828").pack(side="left", padx=8)
-        ttk.Label(wbar, textvariable=wv_file).pack(side="left", padx=4)
+        ttk.Label(wbar, textvariable=wv_file).pack(side="left", padx=8)
+        wbar2 = ttk.Frame(wv_f)
+        wbar2.pack(fill="x", pady=(0, 2))
+        ttk.Button(wbar2, text="< Prev edge", command=lambda: wv_edge(-1)).pack(side="left", padx=2)
+        ttk.Button(wbar2, text="Next edge >", command=lambda: wv_edge(1)).pack(side="left", padx=2)
+        ttk.Label(wbar2, text="Radix").pack(side="left", padx=(10, 2))
+        wradix = ttk.Combobox(wbar2, state="readonly", width=16, values=list(RADIX_NAMES.values()))
+        wradix.set(RADIX_NAMES["hex"])
+        wradix.pack(side="left")
+        wradix.bind("<<ComboboxSelected>>", lambda e: wv_set_radix(
+            next(k for k, v in RADIX_NAMES.items() if v == wradix.get()), only_sel=False))
+        ttk.Button(wbar2, text="Clear marker", command=lambda: (wv.update(marker=None), wv_show_cursor(), wv_draw())).pack(
+            side="left", padx=(10, 2))
+        ttk.Label(wbar2, textvariable=wv_cur, foreground="#c62828").pack(side="left", padx=8)
+        ttk.Label(wbar2, text="click: cursor | Shift+click: marker | right-click a name: radix, move",
+                  foreground="#555555").pack(side="right", padx=4)
         wpane = ttk.PanedWindow(wv_f, orient="horizontal")
         wpane.pack(fill="both", expand=True)
         wleft = ttk.Frame(wpane, width=px(240))
@@ -1249,51 +2025,168 @@ def gui():
                 s = names[i]
                 if s not in wv["shown"]:
                     wv["shown"].append(s)
+            wv_save_list()
             wv_draw()
 
         def wv_remove():
             if wv["sel"] is not None and wv["sel"] < len(wv["shown"]):
                 wv["shown"].pop(wv["sel"])
                 wv["sel"] = None
+                wv_save_list()
                 wv_draw()
             else:
                 info("Click a signal name in the waveform first, then Remove.")
+
+        def wv_list_file():
+            return wv["path"].with_name(wv["path"].name + ".signals") if wv["path"] else None
+
+        def wv_save_list():
+            """The signals shown (and their radix) are kept next to the waveform: dump.vcd -> dump.vcd.signals."""
+            f = wv_list_file()
+            if not f:
+                return
+            try:
+                f.write_text("".join("{} {}\n".format(x["name"], wv["radix"].get(x["name"], "hex"))
+                                     for x in wv["shown"]))
+            except OSError:
+                pass
+
+        def wv_read_list(sigs):
+            f = wv_list_file()
+            if not f or not f.exists():
+                return None
+            by_name = {x["name"]: x for x in sigs}
+            shown = []
+            for line in f.read_text(errors="replace").splitlines():
+                parts = line.split()
+                if parts and parts[0] in by_name:
+                    shown.append(by_name[parts[0]])
+                    if len(parts) > 1 and parts[1] in RADIX_NAMES:
+                        wv["radix"][parts[0]] = parts[1]
+            return shown or None
+
+        def wv_set_radix(radix, only_sel=True):
+            if wv["sel"] is not None and wv["sel"] < len(wv["shown"]):
+                targets = [wv["shown"][wv["sel"]]]
+            else:
+                targets = [] if only_sel else wv["shown"]
+            for x in targets:
+                wv["radix"][x["name"]] = radix
+            wv_save_list()
+            wv_draw()
+
+        def wv_show_cursor():
+            parts = []
+            if wv["cursor"] is not None:
+                parts.append("cursor: " + wv_time(wv["cursor"]))
+            if wv["marker"] is not None:
+                parts.append("marker: " + wv_time(wv["marker"]))
+                if wv["cursor"] is not None:
+                    parts.append("delta: " + wv_time(abs(wv["cursor"] - wv["marker"])))
+            wv_cur.set("   ".join(parts))
+
+        def wv_edge(direction):
+            """Cursor to the next / previous value change of the selected signal (none selected: any shown signal)."""
+            import bisect
+            if not wv["data"] or not wv["shown"]:
+                return
+            sigs = [wv["shown"][wv["sel"]]] if wv["sel"] is not None and wv["sel"] < len(wv["shown"]) else wv["shown"]
+            cur = wv["cursor"] if wv["cursor"] is not None else (wv["t0"] if direction > 0 else wv["t0"] + wv_span())
+            found = []
+            for x in sigs:
+                times, vals = wv["data"]["changes"][x["id"]]
+                if direction > 0:
+                    i = bisect.bisect_right(times, cur)
+                    while 0 < i < len(times) and vals[i] == vals[i - 1]:
+                        i += 1
+                    if i < len(times):
+                        found.append(times[i])
+                else:
+                    i = bisect.bisect_left(times, cur) - 1
+                    while i > 0 and vals[i] == vals[i - 1]:
+                        i -= 1
+                    if i >= 0 and times[i] < cur:
+                        found.append(times[i])
+            if not found:
+                wv_cur.set("no more changes {} this point".format("after" if direction > 0 else "before"))
+                return
+            wv["cursor"] = min(found) if direction > 0 else max(found)
+            if not wv["t0"] <= wv["cursor"] <= wv["t0"] + wv_span():
+                wv["t0"] = wv["cursor"] - wv_span() / 2
+                wv_clamp()
+            wv_show_cursor()
+            wv_draw()
+
+        wname_menu = tk.Menu(wcanvas, tearoff=0)
+        wname_radix = tk.StringVar(value="hex")
+        for key, label in RADIX_NAMES.items():
+            wname_menu.add_radiobutton(label=label, value=key, variable=wname_radix,
+                                       command=lambda: wv_set_radix(wname_radix.get()))
+        wname_menu.add_separator()
+        wname_menu.add_command(label="Move up", command=lambda: wv_move(-1))
+        wname_menu.add_command(label="Move down", command=lambda: wv_move(1))
+        wname_menu.add_command(label="Remove", command=lambda: wv_remove())
+
+        def wv_move(step):
+            i = wv["sel"]
+            if i is None or not 0 <= i + step < len(wv["shown"]):
+                return
+            wv["shown"][i], wv["shown"][i + step] = wv["shown"][i + step], wv["shown"][i]
+            wv["sel"] = i + step
+            wv_save_list()
+            wv_draw()
+
+        def wv_name_menu(e):
+            if not wv["data"] or e.x >= NAME_W:
+                return
+            row = int((wcanvas.canvasy(e.y) - TOP_H) // ROW_H)
+            if not 0 <= row < len(wv["shown"]):
+                return
+            wv["sel"] = row
+            wname_radix.set(wv["radix"].get(wv["shown"][row]["name"], "hex"))
+            wv_draw()
+            wname_menu.tk_popup(e.x_root, e.y_root)
 
         def wv_load(path, select=True):
             path = Path(path)
             if select:
                 outtabs.select(wv_f)
-            if path.suffix.lower() == ".fst":
-                wv_file.set("{}: FST files open in Surfer (the built-in viewer reads VCD).".format(path.name))
-                subprocess.Popen([str(SURFER), str(path)], cwd=str(path.parent), env=ENV)
-                return
             try:
-                d = parse_vcd(path)
-            except (ValueError, OSError) as exc:
-                wv_file.set(str(exc))
+                d = parse_fst(path) if path.suffix.lower() == ".fst" else parse_vcd(path)
+            except (ValueError, OSError, IndexError, KeyError, struct_error, zlib_error) as exc:
+                if path.suffix.lower() == ".fst":     # an FST this viewer cannot read: Surfer can
+                    wv_file.set("{}: {} - opened in Surfer.".format(path.name, exc))
+                    subprocess.Popen([str(SURFER), str(path)], cwd=str(path.parent), env=ENV)
+                else:
+                    wv_file.set(str(exc))
                 return
             m = re.match(r"(\d+)\s*([munpf]?s)", d["timescale"])
             mult = {"s": 1e12, "ms": 1e9, "us": 1e6, "ns": 1e3, "ps": 1.0, "fs": 1e-3}
             wv["unit_ps"] = int(m.group(1)) * mult.get(m.group(2), 1.0) if m else 1.0
             keep = [s["name"] for s in wv["shown"]] if wv["path"] == path else []
-            wv.update(data=d, path=path, cursor=None, sel=None)
+            wv.update(data=d, path=path, cursor=None, sel=None, marker=None)
             sigs = d["signals"]
+            saved = None if keep else wv_read_list(sigs)
             if keep:
                 wv["shown"] = [s for s in sigs if s["name"] in keep]
+            elif saved:
+                wv["shown"] = saved
             else:
                 depth = min((s["name"].count(".") for s in sigs), default=0)
                 top = [s for s in sigs if s["name"].count(".") == depth]
                 wv["shown"] = (top if len(top) >= 3 else sigs)[:20]
             wfilter.set("")
             wv_fill_list()
-            wv_file.set("{}   ({} signals, end {})".format(path.name, len(sigs), wv_time(d["end"])))
+            wv_file.set("{}   ({} signals, end {}){}".format(path.name, len(sigs), wv_time(d["end"]),
+                                                       "   signal list restored" if saved else ""))
+            wv_cur.set("")
             root.update_idletasks()
             wv_fit()
 
         def wv_open():
             start = Path(wv["path"]).parent if wv["path"] else (state.get("run") or Path(ENV["HOME"]))
             f = filedialog.askopenfilename(parent=root, title="Open a waveform", initialdir=str(start),
-                                           filetypes=[("VCD waveform", "*.vcd"), ("FST (opens in Surfer)", "*.fst")])
+                                           filetypes=[("Waveform (VCD / FST)", "*.vcd *.fst"), ("All files", "*.*")])
             if f:
                 wv_load(f)
 
@@ -1376,7 +2269,8 @@ def gui():
                 times, vals = d["changes"][s["id"]]
                 if wv["cursor"] is not None and times:
                     c.create_text(NAME_W + 4, ym, anchor="w", font=("Consolas", 9), fill="#c62828",
-                                  text=fmt_vcd_value(vcd_value_at(times, vals, wv["cursor"]), s["width"]))
+                                  text=fmt_vcd_value(vcd_value_at(times, vals, wv["cursor"]), s["width"],
+                                                     wv["radix"].get(s["name"], "hex")))
                 if not times:
                     continue
                 k = max(bisect.bisect_right(times, t0) - 1, 0)
@@ -1401,10 +2295,13 @@ def gui():
                             c.create_line(xa + 2, yl, xb, yl, fill=col)
                             c.create_line(xa, ym, xa + 2, yh, fill=col)
                             c.create_line(xa, ym, xa + 2, yl, fill=col)
-                            txt = fmt_vcd_value(v, s["width"])
+                            txt = fmt_vcd_value(v, s["width"], wv["radix"].get(s["name"], "hex"))
                             if xb - xa > 7 * len(txt) + 8:
                                 c.create_text((xa + xb) / 2, ym, text=txt, font=("Consolas", 8), fill=col)
                     k += 1
+            if wv["marker"] is not None and t0 <= wv["marker"] <= t1:
+                x = x0 + (wv["marker"] - t0) * scale
+                c.create_line(x, TOP_H - 6, x, TOP_H + len(wv["shown"]) * ROW_H, fill="#1d4ed8", dash=(6, 3))
             if wv["cursor"] is not None and t0 <= wv["cursor"] <= t1:
                 x = x0 + (wv["cursor"] - t0) * scale
                 c.create_line(x, TOP_H - 6, x, TOP_H + len(wv["shown"]) * ROW_H, fill="#c62828", dash=(4, 2))
@@ -1419,11 +2316,17 @@ def gui():
                 row = int((y - TOP_H) // ROW_H)
                 wv["sel"] = row if 0 <= row < len(wv["shown"]) else None
             elif e.x > NAME_W + VAL_W:
-                wv["cursor"] = wv["t0"] + (e.x - NAME_W - VAL_W) / wv["scale"]
-                wv_cur.set("cursor: " + wv_time(wv["cursor"]))
+                t = wv["t0"] + (e.x - NAME_W - VAL_W) / wv["scale"]
+                wv["marker" if e.state & 0x0001 else "cursor"] = t       # Shift+click: marker
+                wv_show_cursor()
+            wcanvas.focus_set()
             wv_draw()
 
         wcanvas.bind("<Button-1>", wv_click)
+        wcanvas.bind("<Shift-Button-1>", wv_click)
+        wcanvas.bind("<Button-3>", wv_name_menu)
+        wcanvas.bind("<Left>", lambda e: wv_edge(-1))
+        wcanvas.bind("<Right>", lambda e: wv_edge(1))
         wcanvas.bind("<Configure>", wv_draw)
         wcanvas.bind("<MouseWheel>", lambda e: wcanvas.yview_scroll(-1 if e.delta > 0 else 1, "units"))
         wcanvas.bind("<Control-MouseWheel>", lambda e: wv_zoom(1.5 if e.delta > 0 else 1 / 1.5,
@@ -1445,7 +2348,7 @@ def gui():
                 view["canvas"].delete("all")
                 view.update(full=None, img=None, dot=None)
                 view["var"].set("Nothing drawn yet.")
-            wv.update(data=None, shown=[], t0=0.0, scale=1.0, cursor=None, path=None, sel=None)
+            wv.update(data=None, shown=[], t0=0.0, scale=1.0, cursor=None, path=None, sel=None, marker=None)
             wlist.delete(0, "end")
             wv_file.set("No waveform loaded.")
             wv_cur.set("")
@@ -1458,16 +2361,18 @@ def gui():
                                cov_state=cov_state, cov_selection=cov_selection, open_cov_details=open_cov_details,
                                show_image=show_image, sch_view=sch_view, fsm_view=fsm_view, wv=wv,
                                wv_load=wv_load, wv_file=wv_file, wv_draw=wv_draw, wv_zoom=wv_zoom,
+                               wv_edge=wv_edge, wv_set_radix=wv_set_radix, wv_cur=wv_cur,
                                wv_hscroll=wv_hscroll, wv_time=wv_time, wcanvas=wcanvas, clear_all=clear_all,
                                texts=[out, viewers["log"]["txt"], viewers["report"]["txt"]])
 
-    P = make_results()      # result tabs of the Project side
-    S = make_results()      # result tabs of the Single file side
+    P = make_results("P")   # result tabs of the Project side
+    S = make_results("S")   # result tabs of the Single file side
 
     def show_panel(*_):
         on_single = tabs.select() == str(single)
         (P if on_single else S).nb.pack_forget()
         (S if on_single else P).nb.pack(fill="both", expand=True, padx=8, pady=(6, 0))
+        # the Design column shows on both tabs (same place, same size), so switching tabs moves nothing
         clean_text.set("Clean file outputs" if on_single else "Clean project (make clean)")
     show_panel()
 
@@ -1475,6 +2380,7 @@ def gui():
     badge = ttk.Label(bottom, text="|  READY  |", foreground="#6b7280", font=("Segoe UI", 10, "bold"))
     badge.pack(side="left", padx=(0, 10))
     ttk.Button(bottom, text="Stop", command=lambda: stop()).pack(side="right")
+    ttk.Button(bottom, text="Help", command=lambda: show_help()).pack(side="right", padx=(0, 4))
     ttk.Button(bottom, textvariable=clean_text, command=lambda: clean_current()).pack(side="right", padx=4)
     ttk.Button(bottom, text="Clear (all result tabs)", command=lambda: current_panel().clear_all()).pack(side="right")
     ttk.Button(bottom, textvariable=theme_text, command=lambda: toggle_theme()).pack(side="right", padx=4)
@@ -1491,7 +2397,13 @@ def gui():
     def tick_running(started):
         """While a command runs: RUNNING with the elapsed time, updated every second."""
         if state.get("run_started") == started and state.get("running"):
-            set_status("running", "RUNNING  {} s".format(int(time.time() - started)))
+            secs = int(time.time() - started)
+            set_status("running", "RUNNING  {}".format(min_sec(secs)))
+            if secs == 60:      # once per run
+                state["panel"].out.insert("end", (
+                    "== still running after 1:00 (min:sec). A long compile is normal (UVM: several minutes). A simulation that "
+                    "never ends usually means the testbench has no $finish: press Stop.\n"), "warn")
+                state["panel"].out.see("end")
             root.after(1000, lambda: tick_running(started))
 
     # ---- console theme (dark / light), remembered per user
@@ -1519,13 +2431,19 @@ def gui():
         state["dark"] = dark
         theme_text.set("Light console" if dark else "Dark console")
 
-    def toggle_theme():
-        apply_theme(not state.get("dark", False))
+    def save_settings(**kw):
+        """Keep the other settings (theme, project types) when one changes."""
         try:
             import json
-            SETTINGS.write_text(json.dumps({"dark": state["dark"]}))
-        except OSError:
+            data = load_settings()
+            data.update(kw)
+            SETTINGS.write_text(json.dumps(data))
+        except (OSError, TypeError, ValueError):
             pass
+
+    def toggle_theme():
+        apply_theme(not state.get("dark", False))
+        save_settings(dark=state["dark"])
 
     def current_panel():
         return S if tabs.select() == str(single) else P
@@ -1544,6 +2462,17 @@ def gui():
 
     def need_project():
         if not state["run"]:
+            if state["project"]:
+                info("This project has no Makefile yet.\nSave your Makefile in sim/ (or in the project folder): "
+                     "the Run buttons and the test list appear by themselves.")
+            else:
+                info("Choose a project first (Browse or New project).")
+            return False
+        return True
+
+    def need_folder():
+        """Writing files needs only a project folder (a Makefile is not needed yet)."""
+        if not state["project"]:
             info("Choose a project first (Browse or New project).")
             return False
         return True
@@ -1571,7 +2500,7 @@ def gui():
         cmd_var.set("Command used: {}   (in {})".format(shown, run_dir))
         started = time.time()
         state.update(lines=[], n_warn=0, n_bad=0, running=True, run_started=started)
-        set_status("running", "RUNNING  0 s")
+        set_status("running", "RUNNING  0:00")
         root.after(1000, lambda: tick_running(started))
         out.insert("end", "\n$ {}\n".format(shown), "cmd")
         out.see("end")
@@ -1603,7 +2532,8 @@ def gui():
                         state["n_warn"] = state.get("n_warn", 0) + 1
                     elif tag == "bad":
                         state["n_bad"] = state.get("n_bad", 0) + 1
-                    out.insert("end", data + "\n", tag)
+                    data = tidy_refs(data)
+                    out.insert("end", data + "\n", line_tags(data, tag))
                     out.see("end")
                 else:
                     rc, after, done = data
@@ -1611,21 +2541,27 @@ def gui():
                     state["running"] = False
                     secs = int(time.time() - state.get("run_started", time.time()))
                     if state.get("stopped"):
-                        set_status("stopped", "STOPPED  after {} s".format(secs))
+                        set_status("stopped", "STOPPED  after {}".format(min_sec(secs)))
                         out.insert("end", "== stopped by you (all tool processes ended) ==\n", "warn")
                         out.see("end")
                         continue
                     nb, nw = state.get("n_bad", 0), state.get("n_warn", 0)
                     if rc != 0:
-                        set_status("fail", "FAILED  exit {}  ({} s)".format(rc, secs))
+                        set_status("fail", "FAILED  exit {}  ({})".format(rc, min_sec(secs)))
                     elif nb:
-                        set_status("fail", "DONE  {} error/fail line{} in the output  ({} s)".format(nb, "s" if nb > 1 else "", secs))
+                        set_status("fail", "DONE  {} error/fail line{} in the output  ({})".format(nb, "s" if nb > 1 else "", min_sec(secs)))
                     elif nw:
-                        set_status("warn", "DONE  {} warning{}  ({} s)".format(nw, "s" if nw > 1 else "", secs))
+                        set_status("warn", "DONE  {} warning{}  ({})".format(nw, "s" if nw > 1 else "", min_sec(secs)))
                     else:
-                        set_status("done", "DONE  ({} s)".format(secs))
+                        set_status("done", "DONE  ({})".format(min_sec(secs)))
                     out.insert("end", "== exit {} ==\n".format(rc), "good" if rc == 0 else "bad")
                     out.see("end")
+                    if state.get("proc_active"):
+                        side, step = state["proc_active"]
+                        state.setdefault("proc_status" if side == "P" else "sproc_status", {})[step] = (
+                            "ok" if rc == 0 else "fail")
+                        state["proc_active"] = None
+                        fill_processes()
                     for k, v in coverage_from(state["lines"]).items():
                         cov_vars[k].set("{:.1f}%".format(v))
                     if done:
@@ -1707,9 +2643,25 @@ def gui():
             state["job"].kill()          # ends make, compiler, simulation: the whole run
             set_status("stopping", "STOPPING ...")
 
+    def on_close():
+        """Closing the window during a run: ask, then end the whole run (make, compiler, simulation), so no
+        tool keeps running in the background without a window."""
+        if state["proc"] and state.get("job"):
+            if not messagebox.askyesno("OSS Flow", "A command is still running:\n{}\n\nStop it and close OSS Flow?"
+                                       .format(cmd_var.get().replace("Command used: ", "")), parent=root):
+                return
+            try:
+                state["job"].kill()
+            except Exception:
+                pass
+        root.destroy()
+    root.protocol("WM_DELETE_WINDOW", on_close)
+    root.bind_all("<Control-f>", focus_find)
+
     # ---- files and viewers
     def open_with(program, path):
-        subprocess.Popen([str(program), str(path)], cwd=str(state["run"]), env=ENV)
+        where = state["run"] or state["project"] or Path(path).parent
+        subprocess.Popen([str(program), str(path)], cwd=str(where), env=ENV)
 
     def open_default(path):
         path = Path(path)
@@ -1719,7 +2671,7 @@ def gui():
             info("{} does not exist yet. Run the step that creates it first.".format(path.name))
 
     def edit(sub):
-        if not need_project():
+        if not need_folder():
             return
         ext = [("Verilog / SystemVerilog", "*.v *.sv *.svh"), ("All files", "*.*")]
         # lab projects use other folder names (test/, env/, env_lib/): take the first that exists
@@ -1730,48 +2682,108 @@ def gui():
         if f:
             open_with(GVIM, f)
 
-    def new_file():
-        if not need_project():
+    def new_file(folder=None):
+        """New .v / .sv file in any folder of the project (also a new folder: type a/b/c)."""
+        if not need_folder():
             return
+        proj = state["project"]
+        folders = project_folders(proj)
         win, fr = dialog("New file")
         name_var = tk.StringVar()
-        where_var = tk.StringVar(value="rtl")
-        ext_var = tk.StringVar(value=".v" if state["flow"] == "design" else ".sv")
-        ttk.Label(fr, text="Module name (the file gets the same name, e.g. alu -> alu.v):").grid(row=0, column=0, columnspan=2, sticky="w")
+        start = folder or next((f for f in ("rtl", "tb") if f in folders), folders[-1] if len(folders) > 1 else ".")
+        dir_var = tk.StringVar(value=start)
+        kind_v = tk.StringVar(value="tb" if start.split("/")[0] in ("tb", "test", "testbench") else "rtl")
+        sv_design = reads_sv() and make_var(makefile_text(state["run"]), "HDL").lower().startswith(("sv", "system"))
+        ext_var = tk.StringVar(value=".sv" if sv_design else
+                               ".v" if state["flow"] == "design" or state.get("kind") == "design" else ".sv")
+        ttk.Label(fr, text="Folder (choose one, or type a new one: a/b makes b inside a; . = the project folder):"
+                  ).grid(row=0, column=0, columnspan=3, sticky="w")
+        ttk.Combobox(fr, textvariable=dir_var, values=folders, width=40).grid(row=1, column=0, columnspan=3, sticky="we", pady=4)
+        ttk.Label(fr, text="Module name (the file gets the same name, e.g. alu -> alu.v):").grid(row=2, column=0, columnspan=3, sticky="w")
         entry = ttk.Entry(fr, textvariable=name_var, width=30)
-        entry.grid(row=1, column=0, columnspan=2, sticky="we", pady=4)
-        ttk.Radiobutton(fr, text="Design file (rtl/)", variable=where_var, value="rtl").grid(row=2, column=0, sticky="w")
-        ttk.Radiobutton(fr, text="Testbench file (tb/)", variable=where_var, value="tb").grid(row=2, column=1, sticky="w")
-        ttk.Radiobutton(fr, text="Verilog (.v)", variable=ext_var, value=".v").grid(row=3, column=0, sticky="w")
-        ttk.Radiobutton(fr, text="SystemVerilog (.sv)", variable=ext_var, value=".sv").grid(row=3, column=1, sticky="w")
-        rule = {"design": "Design flow: use .v for design and testbench files.",
-                "sv": "SV flow: design files .v or .sv; testbench files .sv.",
-                "uvm": "UVM flow: design files .v or .sv; testbench files .sv.",
-                "basic": "Basic flow: design files .v or .sv; testbench files .sv.",
-                "make": "Your Makefile: add the new file to the Makefile's file list too."}[state["flow"]]
-        ttk.Label(fr, text=rule, foreground="#555555").grid(row=4, column=0, columnspan=2, sticky="w", pady=(4, 0))
+        entry.grid(row=3, column=0, columnspan=3, sticky="we", pady=4)
+        ttk.Radiobutton(fr, text="Design module", variable=kind_v, value="rtl").grid(row=4, column=0, sticky="w")
+        ttk.Radiobutton(fr, text="Testbench module", variable=kind_v, value="tb").grid(row=4, column=1, sticky="w")
+        ttk.Radiobutton(fr, text="Verilog (.v)", variable=ext_var, value=".v").grid(row=5, column=0, sticky="w")
+        ttk.Radiobutton(fr, text="SystemVerilog (.sv)", variable=ext_var, value=".sv").grid(row=5, column=1, sticky="w")
+        ttk.Radiobutton(fr, text="SV header (.svh)", variable=ext_var, value=".svh").grid(row=5, column=2, sticky="w")
+        rule = {"design": "Design project: .v or .sv files in rtl/ (design) and tb/ (testbench); any file names."
+                if reads_sv() else "Design flow: .v files in rtl/ and tb/ (the Makefile reads only these).",
+                "sv": "SV flow: design files .v or .sv in rtl/; testbench files .sv in tb/.",
+                "uvm": "UVM flow: design files .v or .sv in rtl/; testbench files .sv in tb/.",
+                "basic": "Basic flow: design files .v or .sv in rtl/; testbench files .sv in tb/.",
+                "make": "Your Makefile: add the new file to the Makefile's file list too.",
+                "none": "No Makefile yet: list your files in the Makefile when you write it."}[state["flow"]]
+        ttk.Label(fr, text=rule, foreground="#555555").grid(row=6, column=0, columnspan=3, sticky="w", pady=(4, 0))
         err = ttk.Label(fr, text="", foreground="#c62828")
-        err.grid(row=5, column=0, columnspan=2, sticky="w")
+        err.grid(row=7, column=0, columnspan=3, sticky="w")
 
         def create():
-            name, where, ext = name_var.get().strip(), where_var.get(), ext_var.get()
-            if not re.match(r"^[A-Za-z_]\w*$", name):
-                err.config(text="Use letters, digits and _ only, starting with a letter.")
-                return
-            problem = file_rule_error(state["flow"], where, ext)
+            name, rel, ext = name_var.get().strip(), dir_var.get().strip() or ".", ext_var.get()
+            problem = folder_error(rel)
             if problem:
                 err.config(text=problem)
                 return
-            f = state["project"] / where / (name + ext)
+            if not re.match(r"^[A-Za-z_]\w*$", name):
+                err.config(text="Module name: letters, digits and _ only, starting with a letter.")
+                return
+            top_dir = rel.replace("\\", "/").strip("/").split("/")[0]
+            if state["flow"] in ("design", "sv", "uvm", "basic") and top_dir in ("rtl", "tb"):
+                problem = file_rule_error(state["flow"], top_dir, ext, reads_sv())
+                if problem:
+                    err.config(text=problem)
+                    return
+            f = proj / rel / (name + ext)
             if not f.exists():
                 f.parent.mkdir(parents=True, exist_ok=True)
-                f.write_text(module_skeleton(name, where == "tb", ext), newline="\n")
+                text = ("// {}{}\n".format(name, ext) if ext == ".svh"
+                        else module_skeleton(name, kind_v.get() == "tb", ext))
+                f.write_text(text, newline="\n")
             win.destroy()
+            P.out.insert("end", "== file {}  (folder {})\n".format(f.name, f.parent), "cmd")
+            refresh_explorer()
             open_with(GVIM, f)
-        ttk.Button(fr, text="Create and open in gvim", command=create).grid(row=6, column=0, pady=(8, 0), sticky="w")
-        ttk.Button(fr, text="Cancel", command=win.destroy).grid(row=6, column=1, pady=(8, 0), sticky="e")
+        ttk.Button(fr, text="Create and open in gvim", command=create).grid(row=8, column=0, pady=(8, 0), sticky="w")
+        ttk.Button(fr, text="Cancel", command=win.destroy).grid(row=8, column=2, pady=(8, 0), sticky="e")
         entry.focus_set()
         win.bind("<Return>", lambda e: create())
+
+    def new_folder():
+        """One or more new folders inside the project; a/b/c makes nested folders."""
+        if not need_folder():
+            return
+        proj = state["project"]
+        win, fr = dialog("New folder")
+        parent_var = tk.StringVar(value=".")
+        ttk.Label(fr, text="Inside this folder (. = the project folder):").grid(row=0, column=0, sticky="w")
+        ttk.Combobox(fr, textvariable=parent_var, values=project_folders(proj), width=40).grid(row=1, column=0, sticky="we", pady=4)
+        ttk.Label(fr, text="New folder names, one per line (a/b makes b inside a), e.g.\n"
+                           "APB_agt_top\nSPI_agt_top\ntest\nsim").grid(row=2, column=0, sticky="w")
+        box = tk.Text(fr, width=40, height=6)
+        box.grid(row=3, column=0, sticky="we", pady=4)
+        err = ttk.Label(fr, text="", foreground="#c62828")
+        err.grid(row=4, column=0, sticky="w")
+
+        def create():
+            base = parent_var.get().strip() or "."
+            names = [l.strip() for l in box.get("1.0", "end").splitlines() if l.strip()]
+            for rel in [base] + names:
+                problem = folder_error(rel)
+                if problem:
+                    err.config(text="{}: {}".format(rel, problem))
+                    return
+            if not names:
+                err.config(text="Type at least one folder name.")
+                return
+            for n in names:
+                (proj / base / n).mkdir(parents=True, exist_ok=True)
+            win.destroy()
+            P.out.insert("end", "== folders made in {}: {}\n".format(proj / base, ", ".join(names)), "cmd")
+            info("Folders made in\n{}:\n{}\n\nAdd files with New file (choose the folder there).".format(
+                proj / base, "\n".join(names)))
+        ttk.Button(fr, text="Create folders", command=create).grid(row=5, column=0, pady=(8, 0), sticky="w")
+        ttk.Button(fr, text="Cancel", command=win.destroy).grid(row=5, column=0, pady=(8, 0), sticky="e")
+        box.focus_set()
 
     def log_path():
         run_dir, flow, t = state["run"], state["flow"], test_var.get()
@@ -1809,24 +2821,46 @@ def gui():
     def terminal_here(where=None):
         """Opens the OSS Flow terminal (Verification_Terminal.cmd) in the given folder,
         else in the project's run folder, else in the home folder."""
-        where = where or state["run"] or Path(ENV["HOME"])
+        where = where or state["run"] or state["project"] or Path(ENV["HOME"])
         subprocess.Popen([str(TERMINAL_CMD)], cwd=str(where), creationflags=NEW_CONSOLE)
 
     def choose_single():
         start = Path(state["single"]).parent if state.get("single") else (state["project"] or Path(ENV["HOME"]))
-        f = filedialog.askopenfilename(parent=root, title="Choose a .sv or .v file", initialdir=str(start),
-                                       filetypes=[("SystemVerilog / Verilog", "*.sv *.v"), ("All files", "*.*")])
-        if not f:
+        fs = filedialog.askopenfilenames(parent=root, initialdir=str(start),
+                                         title="Choose a .sv or .v file (Ctrl+click: several files, e.g. package + "
+                                               "design + testbench)",
+                                         filetypes=[("SystemVerilog / Verilog", "*.sv *.v *.svh *.vh"),
+                                                    ("All files", "*.*")])
+        fs = list(fs or [])
+        if not fs:
             return
-        if " " in f:
-            warn("The path has a space:\n{}\nMove the file to a folder without spaces.".format(f))
+        spaced = [f for f in fs if " " in f]
+        if spaced:
+            warn("The path has a space:\n{}\nMove the file to a folder without spaces.".format(spaced[0]))
             return
-        set_single(f)
+        fs = order_single_files(fs)
+        set_single(fs[0], more=fs[1:])
 
-    def set_single(f, kind=None):
+    def add_single(f):
+        """Explorer: one more file compiled together with the chosen file(s)."""
+        if not state.get("single"):
+            set_single(f)
+            return
+        files = [state["single"]] + list(state.get("single_more", []))
+        if path_key(f) not in {path_key(x) for x in files}:
+            files = order_single_files(files + [str(Path(f))])
+            set_single(files[0], more=files[1:])
+
+    def set_single(f, kind=None, more=()):
         state["single"] = str(f)
-        kind_var.set(kind or file_kind(f))
-        file_var.set("{}   ({})".format(Path(f).name, Path(f).parent))
+        state["single_more"] = [str(Path(m)) for m in more]
+        files = [str(f)] + state["single_more"]
+        skind_var.set(kind or files_kind(files))
+        file_var.set(str(Path(f)) + ("   + " + ", ".join(Path(m).name for m in more) if more else ""))
+        state["sproc_status"] = {}
+        if on_single():
+            refresh_explorer()
+            fill_processes()
 
     def new_single():
         win, fr = dialog("New file")
@@ -1903,9 +2937,9 @@ def gui():
             info("Click 'Choose file...' first (a .sv or .v file).")
             return
         lint = mode == "lint"
-        kind = kind_var.get()
+        kind = skind_var.get()
         where, cmd = single_file_command(f, lint=lint, extra="" if lint else args_var.get(),
-                                         mode="" if lint else mode, kind=kind)
+                                         mode="" if lint else mode, kind=kind, more=state.get("single_more", []))
         if kind == "UVM" and mode in ("", "compile"):
             S.out.insert("end", "\nUVM file: the first compile takes several minutes. Simulate reuses it.\n", "warn")
         name = Path(f).stem
@@ -1920,7 +2954,8 @@ def gui():
     def single_waveform():
         f = state.get("single")
         folder = Path(f).parent if f else Path(ENV["HOME"])
-        vcds = sorted(folder.glob("*.vcd"), key=lambda p: p.stat().st_mtime, reverse=True)
+        vcds = sorted(list(folder.glob("*.vcd")) + list(folder.glob("*.fst")), key=lambda p: p.stat().st_mtime,
+                      reverse=True)
         if vcds:
             S.wv_load(vcds[0])
         else:
@@ -1944,46 +2979,543 @@ def gui():
         return a
 
     def top_name():
-        m = re.search(r"^TOP\s*\?=\s*(\S+)", makefile_text(state["run"]), re.M)
-        return m.group(1) if m else "top"
+        return make_var(makefile_text(state["run"]), "TOP") or "top"
 
-    def button(row, text, cmd):
-        ttk.Button(row, text=text, command=cmd).pack(side="left", padx=2)
+    PROC_GROUP = {}         # button row -> process group shown in the Processes list (filled below)
+    pr_items = {}           # process tree item -> (name, command)
+
+    def on_single():
+        return tabs.select() == str(single)
+
+    def button(row, text, cmd, side="P"):
+        """A step button; the same step is listed under Processes (double-click runs it).
+        side: "P" Project tab, "S" Single file tab (each tab keeps its own list and marks)."""
+        def press():
+            if state.get("running"):         # busy: the command refuses; the running step keeps its mark
+                cmd()
+                return
+            state["proc_active"] = (side, text)      # pump() marks it OK / failed when its command ends
+            cmd()
+            if not state.get("running"):     # nothing started (an editor, a viewer, a dialog, a refusal)
+                state["proc_active"] = None
+            fill_processes()
+        ttk.Button(row, text=text, command=press).pack(side="left", padx=2)
+        group = PROC_GROUP.get(str(row))
+        if group:
+            state.setdefault("procs" if side == "P" else "sprocs", []).append((group, text, press))
+
+    def fill_processes():
+        """Processes of the selected tab, grouped like its step rows, with the last result of each step."""
+        pr_tree.delete(*pr_tree.get_children())
+        pr_items.clear()
+        side = "S" if on_single() else "P"
+        status = state.setdefault("proc_status" if side == "P" else "sproc_status", {})
+        heads = {}
+        order = ["Write code", "Run", "Check and synthesize", "Results"]
+        items = state.get("procs" if side == "P" else "sprocs", [])
+        items = sorted(items, key=lambda it: order.index(it[0]) if it[0] in order else len(order))
+        for group, text, press in items:
+            if group not in heads:
+                heads[group] = pr_tree.insert("", "end", text=group, open=True, tags=("head",))
+            st = ("running" if state.get("proc_active") == (side, text) and state.get("running")
+                  else status.get(text))
+            mark = {"ok": "✔", "fail": "✖", "running": "▶"}.get(st, "•")
+            iid = pr_tree.insert(heads[group], "end", text="{}  {}".format(mark, text), tags=(st,) if st else ())
+            pr_items[iid] = (text, press)
+        if side == "S":
+            name = Path(state["single"]).name if state.get("single") else ""
+        else:
+            name = top_var.get() if state["flow"] == "design" else ""
+        procs.configure(text="Processes: {}".format(name) if name else "Processes")
+
+    # Single file tab buttons (same rows and Processes list as the Project tab)
+    PROC_GROUP.update({str(s_write): "Write code", str(srow2): "Run", str(s_res_row): "Results"})
+    for _row, _text, _cmd in ((s_write, "New file", lambda: new_single()), (s_write, "Choose file", lambda: choose_single()),
+                              (s_write, "Edit", lambda: single_edit()),
+                              (srow2, "Compile", lambda: single_run("compile")), (srow2, "Simulate", lambda: single_run("sim")),
+                              (srow2, "Lint", lambda: single_run("lint")),
+                              (s_res_row, "Waveform", lambda: single_waveform()),
+                              (s_res_row, "Coverage", lambda: single_coverage())):
+        button(_row, _text, _cmd, side="S")
+
+    def pr_run(_=None):
+        sel = pr_tree.selection()
+        item = pr_items.get(sel[0]) if sel else None
+        if item:
+            item[1]()
+    pr_tree.bind("<Double-1>", pr_run)
+    pr_tree.bind("<Return>", pr_run)
+
+    # ---- project explorer: files, module hierarchy, top modules (Design flow: written into the Makefile)
+    ex_info = {}                    # tree item -> (file, line, module)
+    top_var = tk.StringVar()        # design top (Makefile TOP)
+    tbtop_var = tk.StringVar()      # testbench top (Makefile TB_TOP)
+
+    def reads_sv():
+        """A design project made with New project: its Makefile reads every .v/.sv file and takes TOP/TB_TOP."""
+        rd = state["run"]
+        return state["flow"] == "design" and bool(rd) and "RTL_FILES" in makefile_text(rd)
+
+    def source_sets():
+        """(design files, testbench files) of the open project. Design flow: the Makefile's RTL_DIR / TB_DIR;
+        other projects: files under a folder named rtl/ (or design/, src/) are design, the rest testbench."""
+        proj, rd = state["project"], state["run"]
+        if not proj:
+            return [], []
+        if state["flow"] == "design" and rd:
+            text = makefile_text(rd)
+            rtl = hdl_files((Path(rd) / (make_var(text, "RTL_DIR") or "../rtl")).resolve())
+            tb = hdl_files((Path(rd) / (make_var(text, "TB_DIR") or "../tb")).resolve())
+            return rtl, tb
+        files = hdl_files(proj)
+        is_rtl = lambda f: any(p.lower() in ("rtl", "design", "src", "hdl") for p in f.relative_to(proj).parts[:-1])
+        return [f for f in files if is_rtl(f)], [f for f in files if not is_rtl(f)]
+
+    def sources_stamp():
+        rtl, tb = source_sets()
+        out = []
+        for f in rtl + tb:
+            try:
+                out.append((str(f), f.stat().st_mtime))
+            except OSError:
+                pass
+        return tuple(out)
+
+    def refresh_explorer(auto_top=True):
+        """Read the sources again, fill the tree; a Design project with no TOP/TB_TOP yet gets them found
+        automatically (written into its Makefile, like a trainee would type them)."""
+        if on_single():
+            refresh_single()
+            return
+        ex_tree.delete(*ex_tree.get_children())
+        ex_info.clear()
+        state["src_stamp"] = sources_stamp()
+        ex_add_text.set("Add files")
+        if not state["project"]:
+            ex_tree.insert("", "end", text="No project yet: Browse or New project", tags=("missing",))
+            return
+        proj = state["project"]
+        rtl, tb = source_sets()
+        mods = scan_modules([f for f in rtl + tb if f.suffix.lower() in HDL_EXTS])
+        state["mods"] = mods
+        rtl_set = {str(f) for f in rtl}
+        rtl_names = sorted(n for n, m in mods.items() if m["file"] in rtl_set)
+        tb_names = sorted(n for n in mods if n not in rtl_names)
+        state["mod_names"] = (rtl_names, tb_names)
+        design = state["flow"] == "design" and state["run"]
+        top, tb_top = "", ""
+        if design:
+            text = makefile_text(state["run"])
+            top, tb_top = make_var(text, "TOP"), make_var(text, "TB_TOP")
+            # a top is found again while it is empty or was found automatically (not chosen by the user)
+            auto = state.setdefault("auto_tops", {}).setdefault(str(state["run"]), {})
+            redo = lambda var, cur: not cur or auto.get(var) == cur
+            if auto_top and mods and (redo("TOP", top) or redo("TB_TOP", tb_top)):
+                g_top, g_tb = guess_tops(mods, rtl_names, tb_names)
+                found = []
+                if redo("TOP", top) and g_top and g_top != top:
+                    set_make_var(state["run"] / "Makefile", "TOP", g_top)
+                    top = auto["TOP"] = g_top
+                    found.append("design top TOP = " + g_top)
+                if redo("TB_TOP", tb_top) and g_tb and g_tb != tb_top:
+                    set_make_var(state["run"] / "Makefile", "TB_TOP", g_tb)
+                    tb_top = auto["TB_TOP"] = g_tb
+                    found.append("testbench top TB_TOP = " + g_tb)
+                if found:
+                    state["mk_mtime"] = mk_stamp(state["run"])
+                    P.out.insert("end", "== Top modules found: {} (written into {}; change them in the "
+                                 "Top boxes or the explorer)\n".format(", ".join(found), state["run"] / "Makefile"), "cmd")
+                    P.out.see("end")
+            top_var.set(top)
+            tbtop_var.set(tb_top)
+            for b, vals in zip(state.get("top_boxes") or (), (rtl_names + tb_names, tb_names + rtl_names)):
+                if b.winfo_exists():
+                    b.configure(values=vals)
+        rel = lambda f: Path(f).relative_to(proj).as_posix() if str(f).startswith(str(proj)) else Path(f).name
+
+        add_mod = lambda parent, name, label, path, tags=(): ex_add_mod(mods, rel, parent, name, label, path, tags)
+        reached = set()
+        mark = lambda name, seen: ex_mark(mods, name, seen)
+        if design:
+            sec = ex_tree.insert("", "end", text="Testbench top: {}".format(tb_top or "(not chosen)"), open=True, tags=("head",))
+            if tb_top:
+                add_mod(sec, tb_top, tb_top, (), ("top",))
+                mark(tb_top, reached)
+            sec = ex_tree.insert("", "end", text="Design top: {}".format(top or "(not chosen)"), open=True, tags=("head",))
+            if top:
+                add_mod(sec, top, top, (), ("top",))
+                mark(top, reached)
+        else:
+            roots = module_roots(mods, list(mods))
+            sec = ex_tree.insert("", "end", text="Hierarchy ({} top module{})".format(len(roots), "" if len(roots) == 1 else "s"),
+                                 open=True, tags=("head",))
+            for r in roots:
+                if subtree_size(mods, r) > 1:
+                    add_mod(sec, r, r, (), ("top",))
+                    mark(r, reached)
+        # files whose modules are not in the hierarchy above (separate designs, unused files, include files)
+        alone = []
+        for f in rtl + tb:
+            names = [n for n, m in mods.items() if m["file"] == str(f)]
+            # files with no module (UVM classes, packages, include files) are listed only under Files by folder
+            if names and not all(n in reached for n in names):
+                alone.append((f, [n for n in names if n not in reached]))
+        if alone:
+            sec = ex_tree.insert("", "end", text="Separate files (not in the hierarchy above)", open=True, tags=("head",))
+            for f, names in alone:
+                label = rel(f) + ("   module oss_waves (made by the Makefile for the waveform)" if f.name == "oss_waves.sv"
+                                  else "   module " + ", ".join(names) if names else
+                                  "   (include file)" if f.suffix.lower() in HDL_INC_EXTS else "   (no module)")
+                iid = ex_tree.insert(sec, "end", text=label, tags=("file",))
+                ex_info[iid] = (str(f), mods[names[0]]["line"] if names else 1, names[0] if names else "")
+        files = rtl + [f for f in tb if f not in rtl]
+        files += [f for f in make_files(proj) if f not in files]
+        if files:
+            sec = ex_tree.insert("", "end", text="Files by folder ({})   in {}".format(len(files), proj.name),
+                                 open=len(files) <= 40, tags=("head",))
+            ex_folder_tree(sec, proj, files)
+        if not rtl and not tb:
+            ex_tree.insert("", "end", text="No .v / .sv files yet: click Add files or New file", tags=("missing",))
+
+    def ex_add_mod(mods, rel, parent, name, label, path, tags=(), missing="not found in the project files"):
+        """One module and (open) everything below it, with its file path; a module seen higher up is not
+        opened again."""
+        m = mods.get(name)
+        if not m:
+            iid = ex_tree.insert(parent, "end", text="{}  ({})".format(label, missing), tags=("missing",))
+            ex_info[iid] = (None, 0, name)
+            return
+        iid = ex_tree.insert(parent, "end", text="{}   [{}]".format(label, rel(m["file"])),
+                             open=len(path) < 6, tags=tags)
+        ex_info[iid] = (m["file"], m["line"], name)
+        if name in path:
+            return
+        for inst, child, line in m["insts"]:
+            ex_add_mod(mods, rel, iid, child, "{} : {}".format(inst, child), path + (name,), (), missing)
+
+    def ex_mark(mods, name, seen):
+        if name in seen or name not in mods:
+            return
+        seen.add(name)
+        for _, c, _ in mods[name]["insts"]:
+            ex_mark(mods, c, seen)
+
+    def ex_folder_tree(parent, base, files):
+        """Files under their folders (rtl/, tb/, env/ ...), as in the project folder."""
+        def parts(f):
+            try:
+                return Path(f).relative_to(base).parts
+            except ValueError:
+                return (Path(f).name,)
+        counts = {}
+        for f in files:
+            p = parts(f)
+            for i in range(1, len(p)):
+                counts[p[:i]] = counts.get(p[:i], 0) + 1
+        nodes = {(): parent}
+        for f in sorted(files, key=lambda f: (parts(f)[:-1], parts(f)[-1].lower())):
+            p = parts(f)
+            for i in range(1, len(p)):
+                if p[:i] not in nodes:
+                    nodes[p[:i]] = ex_tree.insert(nodes[p[:i - 1]], "end", open=True, tags=("folder",),
+                                                  text="{}/   ({})".format(p[i - 1], counts[p[:i]]))
+            used = state["run"] and Path(f) == Path(state["run"]) / "Makefile"
+            iid = ex_tree.insert(nodes[p[:-1]], "end", tags=("make",) if MAKE_FILE_RE.match(p[-1]) else ("file",),
+                                 text=p[-1] + ("   (used by the Run buttons)" if used else ""))
+            ex_info[iid] = (str(f), 1, "")
+
+    def single_folder_files():
+        """HDL files in the folder(s) of the chosen file(s)."""
+        f = state.get("single")
+        if not f:
+            return []
+        folders = list(dict.fromkeys(Path(x).parent for x in [f] + list(state.get("single_more", []))))
+        found = []
+        for folder in folders:
+            try:
+                found += sorted((p for p in folder.iterdir() if p.is_file() and p.suffix.lower() in HDL_EXTS + HDL_INC_EXTS),
+                                key=lambda p: p.name.lower())
+            except OSError:
+                pass
+        return found
+
+    def single_stamp():
+        out = []
+        for p in single_folder_files():
+            try:
+                out.append((str(p), p.stat().st_mtime))
+            except OSError:
+                pass
+        return tuple(out)
+
+    def refresh_single():
+        """Single file tab: the modules of the chosen file as a hierarchy, and the other files of its folder."""
+        ex_tree.delete(*ex_tree.get_children())
+        ex_info.clear()
+        ex_add_text.set("Choose file")
+        state["single_stamp"] = single_stamp()
+        f = state.get("single")
+        if not f:
+            ex_tree.insert("", "end", text="No file yet: New file or Choose file", tags=("missing",))
+            return
+        f = Path(f)
+        files = [f] + [Path(m) for m in state.get("single_more", [])]
+        mods = scan_modules([x for x in files if x.exists()])
+        rel = lambda x: Path(x).name
+        head = ("File: {}   in {}".format(f.name, f.parent) if len(files) == 1 else
+                "Files ({}): {}   in {}".format(len(files), ", ".join(x.name for x in files), f.parent))
+        sec = ex_tree.insert("", "end", text=head, open=True, tags=("head",))
+        if not mods:
+            ex_tree.insert(sec, "end", text="(no module found yet)" if f.exists() else "(file not found)",
+                           tags=("missing",))
+        reached = set()
+        for r in module_roots(mods, list(mods)):
+            ex_add_mod(mods, rel, sec, r, r, (), ("top",), missing="not in the chosen files")
+            ex_mark(mods, r, reached)
+        for n in sorted(n for n in mods if n not in reached):     # e.g. modules that instantiate each other
+            ex_add_mod(mods, rel, sec, n, n, (), ("top",), missing="not in the chosen files")
+        chosen = {path_key(x) for x in files}
+        others = [p for p in single_folder_files() if path_key(p) not in chosen]
+        n_dirs = len({p.parent for p in others})
+        if others:
+            sec = ex_tree.insert("", "end", text="Other files in {} ({})   right-click: use it, or add it"
+                                 .format("this folder" if n_dirs <= 1 else "these folders", len(others)),
+                                 open=len(others) <= 20, tags=("head",))
+            for p in others:
+                iid = ex_tree.insert(sec, "end", text=p.name if n_dirs <= 1 else "{}/{}".format(p.parent.name, p.name),
+                                     tags=("file",))
+                ex_info[iid] = (str(p), 1, "")
+
+    def ex_selected():
+        sel = ex_tree.selection()
+        return ex_info.get(sel[0]) if sel else None
+
+    def ex_open(_=None):
+        item = ex_selected()
+        if item and item[0]:
+            where = (None if on_single() else state["run"] or state["project"]) or Path(item[0]).parent
+            subprocess.Popen([str(GVIM), "+{}".format(item[1]), item[0]], cwd=str(where), env=ENV)
+
+    def set_top(var, name):
+        """Write TOP or TB_TOP into the design Makefile (basic Makefile: TOP = the testbench top),
+        then show the new hierarchy."""
+        if not name or state["flow"] not in ("design", "basic") or not state["run"]:
+            return
+        if busy():
+            return
+        set_make_var(state["run"] / "Makefile", var, name)
+        state.setdefault("auto_tops", {}).setdefault(str(state["run"]), {}).pop(var, None)   # the user's choice stays
+        state["mk_mtime"] = mk_stamp(state["run"])
+        P.out.insert("end", "== {} = {} (written into {})\n".format(var, name, state["run"] / "Makefile"), "cmd")
+        P.out.see("end")
+        build_rows()
+        refresh_explorer(auto_top=False)
+        fit_top()
+
+    def find_tops():
+        """Find the top modules again (overwrites TOP and TB_TOP)."""
+        mods = state.get("mods") or {}
+        rtl_names, tb_names = state.get("mod_names", ([], []))
+        g_top, g_tb = guess_tops(mods, rtl_names, tb_names)
+        if not g_top and not g_tb:
+            info("No modules found yet in the design and testbench folders.")
+            return
+        auto = state.setdefault("auto_tops", {}).setdefault(str(state["run"]), {})
+        if g_tb:
+            set_make_var(state["run"] / "Makefile", "TB_TOP", g_tb)
+            auto["TB_TOP"] = g_tb
+        if g_top:
+            set_make_var(state["run"] / "Makefile", "TOP", g_top)
+            auto["TOP"] = g_top
+        state["mk_mtime"] = mk_stamp(state["run"])
+        P.out.insert("end", "== Top modules found: TOP = {}, TB_TOP = {}\n".format(g_top or "-", g_tb or "-"), "cmd")
+        build_rows()
+        refresh_explorer(auto_top=False)
+        fit_top()
+
+    ex_menu = tk.Menu(root, tearoff=0)
+    ex_menu.add_command(label="Open in gvim", command=ex_open)
+    ex_menu.add_command(label="Set as design top (TOP)",
+                        command=lambda: ex_selected() and set_top("TOP", ex_selected()[2]))
+    ex_menu.add_command(label="Set as testbench top (TB_TOP)",
+                        command=lambda: ex_selected() and set_top("TB_TOP", ex_selected()[2]))
+    ex_menu.add_command(label="Use this file (Single file tab)",
+                        command=lambda: ex_selected() and ex_selected()[0] and set_single(ex_selected()[0]))
+    ex_menu.add_command(label="Add to the files compiled (Single file tab)",
+                        command=lambda: ex_selected() and ex_selected()[0] and add_single(ex_selected()[0]))
+    ex_menu.add_separator()
+    ex_menu.add_command(label="Refresh", command=lambda: refresh_explorer())
+
+    def ex_popup(e):
+        iid = ex_tree.identify_row(e.y)
+        if not iid:
+            return
+        ex_tree.selection_set(iid)
+        mod = (ex_info.get(iid) or (None, 0, ""))[2]
+        top_ok = "normal" if mod and state["flow"] == "design" and not on_single() else "disabled"
+        ex_menu.entryconfigure(1, state=top_ok)
+        ex_menu.entryconfigure(2, state=top_ok)
+        f = (ex_info.get(iid) or (None,))[0]
+        ex_menu.entryconfigure(3, state="normal" if on_single() and f and f != state.get("single") else "disabled")
+        chosen = {path_key(x) for x in [state.get("single") or ""] + list(state.get("single_more", []))}
+        ex_menu.entryconfigure(4, state="normal" if on_single() and f and state.get("single")
+                               and path_key(f) not in chosen else "disabled")
+        ex_menu.tk_popup(e.x_root, e.y_root)
+    ex_tree.bind("<Double-1>", ex_open)
+    ex_tree.bind("<Return>", ex_open)
+    ex_tree.bind("<Button-3>", ex_popup)
+    ex_add_text = tk.StringVar(value="Add files")
+    ttk.Button(ex_btns, textvariable=ex_add_text,
+               command=lambda: choose_single() if on_single() else add_files()).pack(side="left")
+    ttk.Button(ex_btns, text="Refresh", command=lambda: refresh_explorer()).pack(side="left", padx=4)
+    ttk.Label(ex_btns, text="double-click: open | right-click: more", foreground="#555555").pack(side="left", padx=4)
+
+    def add_files():
+        """Copy existing .v/.sv files into a project folder (design files to rtl/, testbench files to tb/)."""
+        if not need_folder():
+            return
+        proj = state["project"]
+        picked = filedialog.askopenfilenames(parent=root, title="Add existing Verilog / SystemVerilog files",
+                                             filetypes=[("Verilog / SystemVerilog", "*.v *.sv *.vh *.svh"),
+                                                        ("All files", "*.*")])
+        if not picked:
+            return
+        picked = [Path(p) for p in picked]
+        folders = project_folders(proj)
+        looks_tb = all(re.search(r"(?i)(^|_)(tb|test|testbench|bench)(_|\d|$)", p.stem) for p in picked)
+        start = "tb" if looks_tb and "tb" in folders else "rtl" if "rtl" in folders else folders[-1]
+        win, fr = dialog("Add files")
+        dir_var = tk.StringVar(value=start)
+        ttk.Label(fr, text="{} file(s):".format(len(picked))).grid(row=0, column=0, sticky="w")
+        ttk.Label(fr, text="\n".join(p.name for p in picked[:12]) + ("\n..." if len(picked) > 12 else ""),
+                  foreground="#555555").grid(row=1, column=0, sticky="w", padx=(12, 0))
+        ttk.Label(fr, text="Copy into this project folder (design files: rtl, testbench files: tb):").grid(
+            row=2, column=0, sticky="w", pady=(8, 0))
+        ttk.Combobox(fr, textvariable=dir_var, values=folders, width=40).grid(row=3, column=0, sticky="we", pady=4)
+        err = ttk.Label(fr, text="", foreground="#c62828")
+        err.grid(row=4, column=0, sticky="w")
+
+        def copy():
+            rel = dir_var.get().strip() or "."
+            problem = folder_error(rel)
+            if not problem and state["flow"] == "design" and rel.split("/")[0] in ("rtl", "tb"):
+                bad = [p.name for p in picked if file_rule_error("design", rel, p.suffix.lower(), reads_sv())]
+                problem = "Not read by this project's Makefile (.v only): {}".format(", ".join(bad)) if bad else ""
+            if problem:
+                err.config(text=problem)
+                return
+            dest = proj / rel
+            same = [p for p in picked if (dest / p.name).exists() and (dest / p.name).resolve() != p.resolve()]
+            if same and not messagebox.askyesno("OSS Flow", "These files already exist in {}:\n{}\n\nReplace them?".format(
+                    dest, "\n".join(p.name for p in same)), parent=win):
+                return
+            dest.mkdir(parents=True, exist_ok=True)
+            done = []
+            for p in picked:
+                if (dest / p.name).resolve() != p.resolve():
+                    shutil.copy2(p, dest / p.name)
+                done.append(p.name)
+            win.destroy()
+            P.out.insert("end", "== added to {}: {}\n".format(dest, ", ".join(done)), "cmd")
+            P.out.see("end")
+            refresh_explorer()
+        ttk.Button(fr, text="Copy files", command=copy).grid(row=5, column=0, pady=(8, 0), sticky="w")
+        ttk.Button(fr, text="Cancel", command=win.destroy).grid(row=5, column=0, pady=(8, 0), sticky="e")
 
     # ---- build the button rows for the detected flow
     def build_rows():
-        for f in (write_row, opts_row, btn_row, cov_row, res_btn_row):
+        PROC_GROUP.update({str(write_row): "Write code", str(opts_row): "Run", str(btn_row): "Run",
+                           str(des_row): "Check and synthesize",
+                           str(res_btn_row): "Results"})
+        state["procs"] = []
+        _build_rows()
+        fill_processes()
+
+    def _build_rows():
+        for f in (write_row, opts_row, btn_row, des_row, cov_row, res_btn_row):
             clear(f)
+        des_row.pack_forget()
         flow, rd = state["flow"], state["run"]
         button(write_row, "New file", new_file)
+        button(write_row, "Add files", add_files)
+        button(write_row, "New folder", new_folder)
         button(write_row, "Edit RTL", lambda: edit("rtl"))
         button(write_row, "Edit testbench", lambda: edit("tb"))
-        if flow == "design":
-            button(write_row, "Lint", lambda: run("lint", done=lambda rc: P.show_text("report", rd / "lint_report.txt", select=False)))
-        elif flow != "make" or has_target(rd, "lint"):
-            button(write_row, "Lint", lambda: run(("lint " + sim_arg()).strip()))
-        if flow == "uvm":
-            button(write_row, "Lint testbench", lambda: run("lint_tb"))
+        button(write_row, "Edit Makefile", edit_makefile)
+        if flow == "none":
+            opts_row.pack(fill="x")
+            ttk.Label(opts_row, foreground="#b26a00", text=(
+                "No Makefile yet. Save your Makefile in sim/ (or in the project folder): the Run buttons and the "
+                "test list appear here by themselves.")).pack(side="left")
+            return
         opts_row.pack(fill="x")
         btn_row.pack(fill="x", pady=4)
+        des_row.pack(fill="x", pady=(0, 4), after=btn_row)
         res_btn_row.pack(fill="x", pady=4)
+        if flow == "design":
+            button(des_row, "Lint", lambda: run("lint", done=lambda rc: P.show_text("report", rd / "lint_report.txt", select=False)))
+        elif flow != "make" or has_target(rd, "lint"):
+            button(des_row, "Lint", lambda: run(("lint " + sim_arg()).strip()))
+        if flow == "uvm":
+            button(des_row, "Lint testbench", lambda: run("lint_tb"))
         if flow == "make":
+            yosys_steps(rd)
             build_make_rows(rd)
             return
         if flow == "design":
             def sch(which):
                 P.sch_view["which"].set("RTL schematic" if which == "rtl" else "Gate schematic")
                 run("schematic", lambda: P.show_image(P.sch_view, rd / (top_name() + ("_rtl.dot" if which == "rtl" else "_synth.dot"))))
+            # top modules: every module found in the project files; the choice is written into the Makefile
+            rtl_names, tb_names = state.get("mod_names", ([], []))
+            text = makefile_text(rd)
+            top_var.set(make_var(text, "TOP"))
+            tbtop_var.set(make_var(text, "TB_TOP"))
+            ttk.Label(opts_row, text="Design top").pack(side="left")
+            box1 = ttk.Combobox(opts_row, textvariable=top_var, values=rtl_names + tb_names, width=18, state="readonly")
+            box1.pack(side="left", padx=4)
+            box1.bind("<<ComboboxSelected>>", lambda e: set_top("TOP", top_var.get()))
+            ttk.Label(opts_row, text="Testbench top").pack(side="left", padx=(8, 0))
+            box2 = ttk.Combobox(opts_row, textvariable=tbtop_var, values=tb_names + rtl_names, width=18, state="readonly")
+            box2.pack(side="left", padx=4)
+            box2.bind("<<ComboboxSelected>>", lambda e: set_top("TB_TOP", tbtop_var.get()))
+            state["top_boxes"] = (box1, box2)
+            button(opts_row, "Find tops", find_tops)
+            if reads_sv():
+                ttk.Label(opts_row, text="Language: {}".format(
+                    "SystemVerilog" if make_var(text, "HDL").lower().startswith(("sv", "system")) else "Verilog"),
+                    foreground="#555555").pack(side="left", padx=8)
+            if has_target(rd, "compile"):
+                button(btn_row, "Compile", lambda: run("compile"))
             button(btn_row, "Simulate", lambda: run("sim", done=lambda rc: P.show_text("log", rd / "sim_report.txt", select=False)))
             button(btn_row, "Waveform", waveform)
-            button(btn_row, "Synthesize", lambda: run("synth", lambda: P.show_text("report", rd / "synth_stat.txt")))
-            button(btn_row, "Schematic", lambda: sch("rtl"))
-            button(btn_row, "Gate schematic", lambda: sch("synth"))
-            button(btn_row, "FSM diagram", lambda: run("fsm", lambda: P.show_image(P.fsm_view, rd / (top_name() + "_fsm.dot"))))
+            button(des_row, "Synthesize", lambda: run("synth", lambda: P.show_text("report", rd / "synth_stat.txt")))
+            button(des_row, "Schematic", lambda: sch("rtl"))
+            button(des_row, "Gate schematic", lambda: sch("synth"))
+            button(des_row, "FSM diagram", lambda: run("fsm", lambda: P.show_image(P.fsm_view, rd / (top_name() + "_fsm.dot"))))
+            if has_target(rd, "gls"):       # projects made from the template since Priority 2
+                def gls_done(rc):
+                    P.show_text("log", rd / "gls_report.txt", select=False)
+                    if (rd / "gls" / "dump.vcd").exists():
+                        P.wv_load(rd / "gls" / "dump.vcd", select=False)
+                button(des_row, "Gate-level sim", lambda: run("gls", done=gls_done))
+            if has_target(rd, "cov"):
+                button(res_btn_row, "Coverage", lambda: run("cov", lambda: P.show_coverage(rd / "cov_report.txt")))
             button(res_btn_row, "Full report", lambda: run("report", done=lambda rc: P.show_text("report", rd / "flow_report.txt")))
             button(res_btn_row, "Open log", open_log)
             ttk.Label(res_btn_row, text="(results open in the tabs below)", foreground="#555555").pack(side="left", padx=8)
             return
+        if flow == "basic":     # its Makefile's TOP is the testbench top module
+            rtl_names, tb_names = state.get("mod_names", ([], []))
+            cur = make_var(makefile_text(rd), "TOP")
+            tbtop_var.set(cur)
+            ttk.Label(opts_row, text="Testbench top").pack(side="left")
+            tb_box = ttk.Combobox(opts_row, textvariable=tbtop_var, values=tb_names + rtl_names, width=16, state="readonly")
+            tb_box.pack(side="left", padx=4)
+            tb_box.bind("<<ComboboxSelected>>", lambda e: set_top("TOP", tbtop_var.get()))
+            if cur and (tb_names or rtl_names) and cur not in tb_names + rtl_names:
+                ttk.Label(opts_row, foreground="#c62828", text="(the Makefile's TOP = {} is not a module of this "
+                          "project: choose the testbench top)".format(cur)).pack(side="left", padx=(0, 8))
         tests = tests_from(rd)
         test_var.set(tests[0] if tests else "")       # never keep the previous project's test name
         ttk.Label(opts_row, text="Test").pack(side="left")
@@ -2011,31 +3543,92 @@ def gui():
             button(btn_row, "Run test", lambda: run(test_var.get() + (" WAVES=1" if waves_var.get() else ""), done=show_log))
         button(btn_row, "Regression", lambda: run("regress"))
         button(btn_row, "Waveform", waveform)
-        if has_target(rd, "synth"):
-            stat = rd / ("synth_stat.txt" if flow == "basic" else "synth.log")
-            button(btn_row, "Synthesize", lambda: run("synth", lambda: P.show_text("report", stat)))
+        own_synth = flow != "basic" and has_target(rd, "synth")     # basic: its RTL_TOP is often still 'counter'
+        if own_synth:
+            button(des_row, "Synthesize", lambda: run("synth", lambda: P.show_text("report", rd / "synth.log")))
+        yosys_steps(rd, synth=not own_synth)
         cov_target = "covtxt" if flow == "basic" else "cov"
         cov_file = rd / ("cov_summary.txt" if flow == "basic" else "cov_report.txt")
         button(res_btn_row, "Coverage", lambda: run(cov_target, lambda: P.show_coverage(cov_file)))
         button(res_btn_row, "Open log", open_log)
         hint = "(results open in the tabs below"
         hint += "; first UVM compile: several minutes, about 3.5 GB RAM)" if flow == "uvm" else ")"
-        ttk.Label(res_btn_row, text=hint, foreground="#555555").pack(side="left", padx=8)
+        skipped = basic_tb_skipped(rd) if flow == "basic" else []
+        if skipped:
+            ttk.Label(res_btn_row, foreground="#c62828", text=(
+                "Not compiled: {} (this Makefile's TB line reads only .sv files; Edit Makefile and write "
+                "TB ?= $(wildcard ../tb/*.sv ../tb/*.v) )").format(", ".join(skipped))).pack(side="left", padx=8)
+        else:
+            ttk.Label(res_btn_row, text=hint, foreground="#555555").pack(side="left", padx=8)
+
+    def yosys_steps(rd, synth=True):
+        """Synthesize / Schematic / Gate schematic / FSM diagram for a project whose Makefile has no such steps:
+        the bundle's design Makefile runs on the project's design files (rtl/) in <run folder>/yosys/.
+        The project's own Makefile and its files are not touched."""
+        if not source_sets()[0]:
+            return
+        out = Path(rd) / "yosys"
+
+        def ys_top():
+            rtl_names, tb_names = state.get("mod_names", ([], []))
+            text = makefile_text(rd)
+            for var in ("TOP", "RTL_TOP", "DUT"):
+                if make_var(text, var) in rtl_names:
+                    return make_var(text, var)
+            return guess_tops(state.get("mods", {}), rtl_names, tb_names)[0] if rtl_names else ""
+
+        def ys(target, after):
+            rtl, top = source_sets()[0], ys_top()
+            if not rtl or not top:
+                info("No design module was found in the design folder (rtl/) of this project.")
+                return
+            out.mkdir(exist_ok=True)
+            src = os.path.commonpath([str(f.parent) for f in rtl])
+            try:
+                src = os.path.relpath(src, str(out))
+            except ValueError:
+                pass
+            src = shq(src.replace("\\", "/"))
+            hdl = "systemverilog" if any(f.suffix.lower() == ".sv" for f in rtl) else "verilog"
+            tmpl = shq(str(BUNDLE / "templates" / "design_project" / "Makefile").replace("\\", "/"))
+            run("-f {} RTL_DIR={} TB_DIR={} TOP={} HDL={} {}".format(tmpl, src, src, top, hdl, target),
+                lambda: after(top), where=out)
+
+        def sch(which):
+            P.sch_view["which"].set("RTL schematic" if which == "rtl" else "Gate schematic")
+            ys("schematic", lambda top: P.show_image(P.sch_view, out / (top + ("_rtl.dot" if which == "rtl" else "_synth.dot"))))
+        if synth:
+            button(des_row, "Synthesize", lambda: ys("synth", lambda top: P.show_text("report", out / "synth_stat.txt")))
+        button(des_row, "Schematic", lambda: sch("rtl"))
+        button(des_row, "Gate schematic", lambda: sch("synth"))
+        button(des_row, "FSM diagram", lambda: ys("fsm", lambda top: P.show_image(P.fsm_view, out / (top + "_fsm.dot"))))
+        ttk.Label(des_row, text="(Yosys results in {})".format(out.name + "/"), foreground="#555555").pack(side="left", padx=8)
 
     # ---- 'Your Makefile' projects: tests, regressions and other targets are read from the Makefile
     def build_make_rows(rd):
+        text = makefile_text(rd)
+        kind = state.get("kind") or "sv"
         targets = make_targets(rd)
         simarg, simdef = make_simulator(rd)
-        tests = [t for t in targets if TEST_TARGET_RE.match(t)]
+        test_names = [t for t in targets if is_test_target(t)]
         regs = [t for t in targets if t.lower().startswith("regress")]
-        others = [t for t in targets if t not in tests and t not in regs]
+        others = [t for t in targets if t not in test_names and t not in regs]
+        # UVM testbench: show the UVM test each target runs, e.g. "run_test1  -  ram_ten_addr_test"
+        tests = []
+        for t in test_names:
+            u = uvm_test_of(text, t) if kind == "uvm" else ""
+            tests.append("{}  -  {}".format(t, u) if u else t)
         test_var.set(tests[0] if tests else "")
         reg_var.set(regs[-1] if regs else "")
         target_var.set(next((t for t in others if t.lower().startswith("report")), others[0] if others else ""))
         seed_var.set("")
+        vvar = verbosity_var(text) if kind == "uvm" else ""
+        if vvar:
+            verb_var.set(make_var(text, vvar) or "UVM_MEDIUM")
 
         def mk(*parts):
-            return " ".join(p for p in parts + (simarg,) if p)
+            extra = ("{}={}".format(vvar, verb_var.get()),) if vvar and verb_var.get().strip() else ()
+            return " ".join(p for p in parts + extra + (simarg,) if p)
 
         def cov_report():
             return newest_file(rd, ["*.txt"], must_contain="Coverage Summary")
@@ -2048,11 +3641,12 @@ def gui():
                 P.show_coverage(cov, select=False)
 
         def run_test():
-            t = test_var.get().strip()
+            t = (test_var.get().split() or [""])[0]      # the target; the text after it is the UVM test name
             if not t:
-                info("No test target (TC1, TC2, ...) was found in the Makefile.")
+                info("No test target (TC1, run_test1, run_sim, ...) was found in the Makefile.\n"
+                     "Use 'Other target', or add a test target to the Makefile and save it.")
                 return
-            run(mk(t, make_seed_arg(rd, t, seed_var.get())), done=show_results)
+            run(mk(t, make_seed_arg(rd, t, seed_var.get()) if kind != "design" else ""), done=show_results)
 
         def run_regression():
             t = reg_var.get().strip()
@@ -2073,11 +3667,21 @@ def gui():
             else:
                 info("No coverage report yet in\n{}\nRun a test or a regression first.".format(rd))
 
-        ttk.Label(opts_row, text="Test").pack(side="left")
-        ttk.Combobox(opts_row, textvariable=test_var, values=tests, width=14).pack(side="left", padx=4)
-        ttk.Label(opts_row, text="Seed").pack(side="left")
-        ttk.Entry(opts_row, textvariable=seed_var, width=11).pack(side="left", padx=4)
-        ttk.Label(opts_row, text="(empty: the Makefile's seed)", foreground="#555555").pack(side="left", padx=(0, 10))
+        ttk.Label(opts_row, text="Test ({})".format(len(tests))).pack(side="left")
+        width = min(48, max(14, max((len(t) for t in tests), default=0) + 2))
+        ttk.Combobox(opts_row, textvariable=test_var, values=tests, width=width, state="readonly").pack(side="left", padx=4)
+        if kind != "design":
+            ttk.Label(opts_row, text="Seed").pack(side="left")
+            ttk.Entry(opts_row, textvariable=seed_var, width=11).pack(side="left", padx=4)
+            ttk.Label(opts_row, text="(empty: the Makefile's seed)", foreground="#555555").pack(side="left", padx=(0, 10))
+        if kind == "uvm":
+            ttk.Label(opts_row, text="Verbosity").pack(side="left")
+            vb = ttk.Combobox(opts_row, textvariable=verb_var, width=12,
+                              values=["UVM_NONE", "UVM_LOW", "UVM_MEDIUM", "UVM_HIGH", "UVM_FULL", "UVM_DEBUG"])
+            vb.pack(side="left", padx=4)
+            if not vvar:
+                vb.configure(state="disabled")
+                ttk.Label(opts_row, text="(this Makefile has no VERBOSITY option)", foreground="#555555").pack(side="left")
         button(opts_row, "Run test", run_test)
         ttk.Label(btn_row, text="Regression").pack(side="left")
         ttk.Combobox(btn_row, textvariable=reg_var, values=regs, width=14).pack(side="left", padx=4)
@@ -2096,60 +3700,316 @@ def gui():
             note = "Targets found in the Makefile: {}".format(len(targets))
         ttk.Label(res_btn_row, text=note, foreground="#555555").pack(side="left", padx=8)
 
-    def set_project(path):
-        flow, run_dir = detect(path)
+    def show_flow():
+        flow, rd = state["flow"], state["run"]
+        flow_var.set("Flow: {}".format(FLOW_NAMES[flow]) + ("   |   run folder: {}".format(rd) if rd else ""))
+
+    def mk_stamp(rd):
+        mk = Path(rd) / "Makefile" if rd else None
+        try:
+            return mk.stat().st_mtime if mk else None
+        except OSError:
+            return None
+
+    def set_project(path, quiet=False):
+        """Open a project. A folder without a Makefile opens too (flow 'none'): files and folders can be
+        added, and the Run buttons appear as soon as a Makefile is saved in sim/ or the folder."""
+        chosen = Path(path)
+        flow, run_dir = detect(chosen)
         if not flow:
-            warn("No Makefile found in\n{}\n(looked in sim/, simdir/ and the folder itself)".format(path))
-            return
-        # a chosen sim/ or simdir/ folder: the project is the folder above it
-        path = run_dir.parent if Path(run_dir) == Path(path) else Path(path)
-        state.update(project=Path(path), flow=flow, run=run_dir)
+            if not chosen.is_dir():
+                warn("Folder not found:\n{}".format(chosen))
+                return
+            flow = "none"
+            path = chosen
+            if not quiet:
+                info("No Makefile in\n{}\n(looked in sim/, simdir/ and the folder itself).\n\nThe project is open: "
+                     "add folders and files; save your Makefile in sim/ and the Run buttons and tests appear."
+                     .format(chosen))
+        else:
+            # a chosen sim/ or simdir/ folder: the project is the folder above it
+            path = run_dir.parent if Path(run_dir) == chosen else chosen
+        state.update(project=Path(path), flow=flow, run=run_dir, chosen=chosen, mk_mtime=mk_stamp(run_dir),
+                     proc_status={}, proc_active=None)
+        saved = load_settings().get("types", {}).get(str(Path(path)))
+        fixed = flow in ("design", "sv", "uvm", "basic")    # the bundled Makefiles decide the type
+        state["kind"] = guess_kind(flow, run_dir) if fixed or saved not in KIND_NAMES else saved
+        kind_var.set(KIND_NAMES[state["kind"]])
         proj_var.set(str(path))
-        flow_var.set("Flow: {}   |   run folder: {}".format(FLOW_NAMES[flow], run_dir))
+        show_flow()
         for v in cov_vars.values():
             v.set("-")
+        tabs.select(ptab)           # first: the explorer below fills the Project view
+        refresh_explorer()          # before build_rows: it finds the top modules the Design rows show
         build_rows()
-        tabs.select(ptab)
         fit_top()          # the project's buttons were just added: give the Project tab its full height
+        remember_project(Path(path))
+
+    def kind_changed():
+        """Project type chosen by the user: Design / SV testbench / UVM testbench."""
+        if not state["project"]:
+            kind_var.set("")
+            info("Choose a project first (Browse or New project).")
+            return
+        kind = next(k for k, v in KIND_NAMES.items() if v == kind_var.get())
+        if state["flow"] in ("design", "sv", "uvm", "basic") and kind != guess_kind(state["flow"], state["run"]):
+            kind_var.set(KIND_NAMES[state["kind"]])
+            info("This project uses the bundled {} Makefile, so its type is {}.\nFor another type: New project "
+                 "(choose the type there), or Browse to a project with your own Makefile."
+                 .format(FLOW_NAMES[state["flow"]], KIND_NAMES[state["kind"]]))
+            return
+        state["kind"] = kind
+        types = load_settings().get("types", {})
+        types[str(state["project"])] = kind
+        save_settings(types=types)
+        build_rows()
+        fit_top()
+
+    def edit_makefile():
+        """Open the project's Makefile in gvim (a new one in sim/ if there is none yet)."""
+        if not need_folder():
+            return
+        if state["run"]:
+            open_with(GVIM, state["run"] / "Makefile")
+            return
+        f = state["project"] / "sim" / "Makefile"
+        if not messagebox.askyesno("OSS Flow", "No Makefile yet. Create an empty one in\n{}\nand open it in gvim?\n\n"
+                                   "Write (or paste) your targets, save with Ctrl+S: the tests appear in the launcher."
+                                   .format(f.parent), parent=root):
+            return
+        f.parent.mkdir(parents=True, exist_ok=True)
+        if not f.exists():
+            f.write_text("# Makefile for {}\n# Test targets (TC1, run_test1, run_sim ...) appear in the launcher's "
+                         "Test list when you save this file.\n\nhelp:\n\t@echo \"make <target>\"\n".format(state["project"].name),
+                         newline="\n")
+        open_with(GVIM, f)
+
+    def remember_project(path):
+        """The project just opened goes first in the Recent list (8 projects); it opens again at the next start."""
+        rec = [p for p in load_settings().get("recent", []) if p != str(path)]
+        save_settings(recent=[str(path)] + rec[:7])
+        fill_recent()
+
+    def fill_recent():
+        recent_menu.delete(0, "end")
+        rec = [p for p in load_settings().get("recent", []) if Path(p).is_dir()]
+        for p in rec:
+            recent_menu.add_command(label=p, command=lambda p=p: set_project(p))
+        if rec:
+            recent_menu.add_separator()
+            recent_menu.add_command(label="Clear this list", command=lambda: (save_settings(recent=[]), fill_recent()))
+        else:
+            recent_menu.add_command(label="(no projects yet)", state="disabled")
+
+    def show_help():
+        win, fr = dialog("Help")
+        build = next((l.strip() for l in (VERSIONS_TXT.read_text(errors="replace").splitlines()
+                                          if VERSIONS_TXT.exists() else []) if l.startswith("Bundle build")), "")
+        ttk.Label(fr, text="OSS Flow: open-source design and verification", font=("Segoe UI", 11, "bold")).grid(
+            row=0, column=0, columnspan=3, sticky="w")
+        ttk.Label(fr, text=build or "Bundle: {}".format(BUNDLE), foreground="#555555").grid(
+            row=1, column=0, columnspan=3, sticky="w")
+        ttk.Label(fr, justify="left", text=(
+            "Quick start\n"
+            "  Single file tab: New file (or Choose file) -> Compile -> Simulate -> Waveform.\n"
+            "  Project tab: New project (or Browse / Recent) -> Add files -> check the top modules ->\n"
+            "  Compile, Simulate, Lint, Synthesize ... (buttons, or double-click under Processes).\n\n"
+            "Tips\n"
+            "  Double-click an underlined file:line in the Console, Log or Report: gvim opens at that line.\n"
+            "  Ctrl+F: find in the Console, Log or Report; 'Errors and warnings only' hides the other lines.\n"
+            "  Waveform: Shift+click sets a marker, Prev / Next edge (or the arrow keys) jump between changes,\n"
+            "  right-click a signal name for its radix. The signal list is kept next to the waveform file.\n"
+            "  Single file tab: Choose file takes several files (Ctrl+click), e.g. package + design + testbench.\n"
+            "  Hierarchy: double-click opens the file, right-click sets the top module.\n"
+            "  Drag the bars between the panels to resize them. Stop ends every running tool.")).grid(
+            row=2, column=0, columnspan=3, sticky="w", pady=(10, 10))
+        docs = [("Trainee guide", DOCS / "TRAINEE_GUIDE.md"), ("Terminal commands", DOCS / "TERMINAL_CHEATSHEET.md"),
+                ("Tool versions", VERSIONS_TXT)]
+        for i, (label, f) in enumerate(docs):
+            ttk.Button(fr, text=label, state="normal" if f.exists() else "disabled",
+                       command=lambda f=f: subprocess.Popen([str(GVIM), "-R", str(f)], env=ENV)).grid(
+                row=3, column=i, sticky="w", padx=(0, 6))
+        ttk.Button(fr, text="Close", command=win.destroy).grid(row=4, column=2, sticky="e", pady=(10, 0))
+
+    def switch_side():
+        """Tab changed: the Design column shows that tab's hierarchy and processes (same place, same size)."""
+        refresh_explorer(auto_top=False)
+        fill_processes()
+    state["side_ready"] = True
+
+    def watch_makefile():
+        """Every 1.5 s: when the Makefile was saved (or one appeared), read it again and rebuild the
+        test, regression and target lists. The chosen test stays chosen if it still exists.
+        Single file tab: when a file in the chosen file's folder was saved, show its modules again."""
+        try:
+            if on_single():
+                if not state.get("running") and single_stamp() != state.get("single_stamp"):
+                    refresh_single()
+            elif state["project"] and not state.get("running") and not state["proc"]:
+                rd = state["run"]
+                if rd and mk_stamp(rd) != state.get("mk_mtime") or not rd and detect(state["chosen"])[0]:
+                    refresh_makefile()
+                elif sources_stamp() != state.get("src_stamp"):
+                    # a source file was saved, added or deleted: modules and hierarchy may have changed
+                    refresh_explorer()
+                    if state["flow"] == "design":
+                        build_rows()
+                        fit_top()
+        except Exception as exc:        # never stop watching because of one bad read
+            if os.environ.get("OSSFLOW_DEBUG"):
+                print("watch_makefile:", repr(exc))
+        root.after(1500, watch_makefile)
+
+    def refresh_makefile():
+        keep = [(v, v.get()) for v in (test_var, reg_var, target_var, seed_var)]
+        old_flow = state["flow"]
+        flow, rd = detect(state["chosen"])
+        if not flow:
+            flow, rd = "none", None
+        state.update(flow=flow, run=rd, mk_mtime=mk_stamp(rd))
+        if old_flow == "none" and flow != "none":
+            if flow in ("design", "sv", "uvm", "basic") or str(state["project"]) not in load_settings().get("types", {}):
+                state["kind"] = guess_kind(flow, rd)
+                kind_var.set(KIND_NAMES[state["kind"]])
+        show_flow()
+        refresh_explorer()
+        build_rows()
+        for var, old in keep:
+            combo_values = [w.cget("values") for w in list(opts_row.winfo_children()) + list(btn_row.winfo_children())
+                            if isinstance(w, ttk.Combobox) and str(w.cget("textvariable")) == str(var)]
+            vals = [str(x) for x in (combo_values[0] if combo_values else ())]
+            first = old.split()[0] if old.split() else ""
+            match = next((x for x in vals if x == old or (first and x.split()[0] == first)), None)
+            if match:
+                var.set(match)
+            elif var is seed_var:
+                var.set(old)
+        fit_top()
+        n = len(make_targets(rd)) if rd else 0
+        P.out.insert("end", "== Makefile {}: lists updated ({} targets){}\n".format(
+            "saved" if old_flow != "none" else "found", n,
+            "" if flow != "none" else " - no Makefile now"), "cmd")
+        P.out.see("end")
 
     def browse():
-        d = filedialog.askdirectory(parent=root, title="Choose the project folder, or its sim/ folder (the one with the Makefile)")
-        if d:
-            set_project(d)
+        start = state["run"] or state["project"] or Path(ENV["HOME"])
+        f = filedialog.askopenfilename(
+            parent=root, title="Open a project: click its Makefile (in sim/), or any file in the project folder",
+            initialdir=str(start), filetypes=[("Makefile", "Makefile* makefile* *.mk"), ("All files", "*.*")])
+        if f:
+            d = Path(f).parent
+            # a file picked in rtl/, tb/ ...: the project is the folder above, when that one has the Makefile
+            if not detect(d)[0] and detect(d.parent)[0]:
+                d = d.parent
+            set_project(str(d))
+
+    def create_project(parent, choice, name, folders_text="", hdl="verilog"):
+        """Make the project; returns '' or the reason it was not made."""
+        if not re.match(r"^[A-Za-z_][\w-]*$", name):
+            return "Project name: letters, digits, _ or - only (no spaces)."
+        parent = str(parent).strip()
+        if not parent or not Path(parent).is_absolute():
+            return "Project location: choose a folder (Browse)."
+        if re.search(r"\s", parent):
+            return "Project location: no spaces in the folder path (the tools do not accept them)."
+        target = Path(parent) / name
+        if target.exists():
+            return "{} already exists. Choose another name.".format(target.name)
+        if choice == "design_new":
+            if not DESIGN_PROJECT_MK.exists():
+                return "Template missing: {}".format(DESIGN_PROJECT_MK)
+            for d in ("rtl", "tb", "simdir"):
+                (target / d).mkdir(parents=True, exist_ok=True)
+            text = DESIGN_PROJECT_MK.read_text(errors="replace")
+            text = re.sub(r"(?m)^HDL[ \t]*\?=.*$", "HDL     ?= " + hdl, text, count=1)
+            (target / "simdir" / "Makefile").write_text(text, newline="\n")
+            set_project(target, quiet=True)
+            P.out.insert("end", "== New {} design project {}\n   Next: Add files (existing code) or New file "
+                         "(design files in rtl/, testbench files in tb/). The explorer finds the modules and the top "
+                         "modules by itself.\n".format("SystemVerilog" if hdl == "systemverilog" else "Verilog", target), "cmd")
+            return ""
+        if choice == "custom":
+            folders = [l.strip() for l in folders_text.splitlines() if l.strip()]
+            if not folders:
+                return "Type the folders, one per line (a/b makes b inside a)."
+            bad = next((f for f in folders if folder_error(f)), None)
+            if bad:
+                return "{}: {}".format(bad, folder_error(bad))
+            for f in folders:
+                (target / f).mkdir(parents=True, exist_ok=True)
+            set_project(target, quiet=True)
+            return ""
+        if not (EXAMPLES / choice).is_dir():
+            return "Example {} is missing in {}".format(choice, EXAMPLES)
+        Path(parent).mkdir(parents=True, exist_ok=True)
+        shutil.copytree(EXAMPLES / choice, target)
+        set_project(target)
+        return ""
 
     def new_project():
-        examples = sorted(p.name for p in EXAMPLES.iterdir() if p.is_dir())
+        choices = [(ex, text) for ex, text in NEW_PROJECTS if ex == "custom" or (EXAMPLES / ex).is_dir()
+                   or ex == "design_new" and DESIGN_PROJECT_MK.exists()]
         win, fr = dialog("New project")
-        ex_var = tk.StringVar(value=examples[0] if examples else "")
-        name_var = tk.StringVar(value="my_" + ex_var.get())
-        ttk.Label(fr, text="Start from this example:").grid(row=0, column=0, sticky="w")
-        for i, ex in enumerate(examples, start=1):
-            ttk.Radiobutton(fr, text="{}  -  {}".format(ex, EXAMPLE_INFO.get(ex, "")), variable=ex_var, value=ex,
-                            command=lambda e=ex: name_var.set("my_" + e)).grid(row=i, column=0, columnspan=2, sticky="w")
-        r = len(examples) + 1
-        ttk.Label(fr, text="Project name (no spaces):").grid(row=r, column=0, sticky="w", pady=(8, 0))
-        ttk.Entry(fr, textvariable=name_var, width=30).grid(row=r + 1, column=0, columnspan=2, sticky="we")
-        parent = Path(ENV["HOME"]) / "vlsi_work"
-        ttk.Label(fr, text="It will be created in {}".format(parent)).grid(row=r + 2, column=0, columnspan=2, sticky="w")
+        ex_var = tk.StringVar(value=choices[0][0])
+        name_var = tk.StringVar(value="my_" + choices[0][0])
+        hdl_var = tk.StringVar(value="verilog")
+        loc_var = tk.StringVar(value=load_settings().get("new_project_dir") or str(Path(ENV["HOME"]) / "vlsi_work"))
+        hdl_buttons = []
+        ttk.Label(fr, text="Project type:").grid(row=0, column=0, sticky="w")
+        box = tk.Text(fr, width=44, height=7, state="disabled", background="#eeeeee")
+
+        def chosen(ex):
+            name_var.set("my_project" if ex == "custom" else "my_design" if ex == "design_new" else "my_" + ex)
+            for rb in hdl_buttons:
+                rb.configure(state="normal" if ex == "design_new" else "disabled")
+            box.configure(state="normal" if ex == "custom" else "disabled",
+                          background="#ffffff" if ex == "custom" else "#eeeeee")
+            if ex == "custom":
+                box.focus_set()
+        for i, (ex, text) in enumerate(choices, start=1):
+            ttk.Radiobutton(fr, text="{}. {}".format(i, text), variable=ex_var, value=ex,
+                            command=lambda e=ex: chosen(e)).grid(row=i, column=0, columnspan=2, sticky="w")
+        r = len(choices) + 1
+        ttk.Label(fr, text="Your own folders, one per line (a/b makes b inside a). Example for SPI:",
+                  foreground="#555555").grid(row=r, column=0, columnspan=2, sticky="w", pady=(6, 0))
+        box.configure(state="normal")
+        box.insert("1.0", "rtl\nAPB_agt_top\nSPI_agt_top\ntest\nsim")
+        box.configure(state="disabled")
+        box.grid(row=r + 1, column=0, columnspan=2, sticky="we", padx=(18, 0))
+        hdl_row = ttk.Frame(fr)
+        hdl_row.grid(row=r + 2, column=0, columnspan=2, sticky="w", pady=(8, 0))
+        ttk.Label(hdl_row, text="HDL language (design project):").pack(side="left")
+        hdl_buttons = [ttk.Radiobutton(hdl_row, text=t, variable=hdl_var, value=v)
+                       for t, v in (("Verilog", "verilog"), ("SystemVerilog", "systemverilog"))]
+        for rb in hdl_buttons:
+            rb.pack(side="left", padx=6)
+        ttk.Label(fr, text="Project name (no spaces):").grid(row=r + 3, column=0, sticky="w", pady=(8, 0))
+        ttk.Entry(fr, textvariable=name_var, width=30).grid(row=r + 4, column=0, columnspan=2, sticky="we")
+        ttk.Label(fr, text="Project location (the project folder is made inside it; no spaces):").grid(
+            row=r + 5, column=0, columnspan=2, sticky="w", pady=(8, 0))
+        loc_row = ttk.Frame(fr)
+        loc_row.grid(row=r + 6, column=0, columnspan=2, sticky="we")
+        ttk.Entry(loc_row, textvariable=loc_var, width=48).pack(side="left", fill="x", expand=True)
+
+        def pick_location():
+            d = filedialog.askdirectory(parent=win, title="Project location", initialdir=loc_var.get() or None)
+            if d:
+                loc_var.set(str(Path(d)))
+        ttk.Button(loc_row, text="Browse", command=pick_location).pack(side="left", padx=4)
         err = ttk.Label(fr, text="", foreground="#c62828")
-        err.grid(row=r + 3, column=0, columnspan=2, sticky="w")
+        err.grid(row=r + 7, column=0, columnspan=2, sticky="w")
 
         def create():
-            name = name_var.get().strip()
-            if not re.match(r"^[A-Za-z_][\w-]*$", name):
-                err.config(text="Use letters, digits, _ or - only (no spaces).")
+            problem = create_project(loc_var.get(), ex_var.get(), name_var.get().strip(), box.get("1.0", "end"),
+                                     hdl_var.get())
+            if problem:
+                err.config(text=problem)
                 return
-            target = parent / name
-            if target.exists():
-                err.config(text="{} already exists. Choose another name.".format(target.name))
-                return
-            parent.mkdir(parents=True, exist_ok=True)
-            shutil.copytree(EXAMPLES / ex_var.get(), target)
+            save_settings(new_project_dir=loc_var.get().strip())
             win.destroy()
-            set_project(target)
-        ttk.Button(fr, text="Create project", command=create).grid(row=r + 4, column=0, pady=(8, 0), sticky="w")
-        ttk.Button(fr, text="Cancel", command=win.destroy).grid(row=r + 4, column=1, pady=(8, 0), sticky="e")
-        win.bind("<Return>", lambda e: create())
+        ttk.Button(fr, text="Create project", command=create).grid(row=r + 8, column=0, pady=(8, 0), sticky="w")
+        ttk.Button(fr, text="Cancel", command=win.destroy).grid(row=r + 8, column=1, pady=(8, 0), sticky="e")
+        chosen(ex_var.get())
 
     if len(sys.argv) > 1 and Path(sys.argv[1]).is_dir():
         set_project(sys.argv[1])
@@ -2216,6 +4076,7 @@ def gui():
                     need, got, "OK, all buttons visible" if got >= need else "CUT OFF (bug)"))
                 print("GUI OK with project:", d, "| flow:", state["flow"],
                       "| buttons:", ", ".join(w.cget("text") for w in btn_row.winfo_children() if hasattr(w, "invoke")),
+                      "|", ", ".join(w.cget("text") for w in des_row.winfo_children() if hasattr(w, "invoke")),
                       "|", ", ".join(w.cget("text") for w in res_btn_row.winfo_children() if hasattr(w, "invoke")))
                 rd = state["run"]
                 if state["flow"] == "design":
@@ -2246,10 +4107,11 @@ def gui():
                     fmt_var.set("vcd")
                     waveform()
                 elif state["flow"] == "make":
-                    combos = [w for w in list(opts_row.winfo_children()) + list(btn_row.winfo_children())
-                              if isinstance(w, ttk.Combobox)]
-                    print("  Makefile dropdowns: test {} | regression {} | other {}".format(
-                        *[list(c.cget("values")) for c in combos]))
+                    combos = {str(w.cget("textvariable")): list(w.cget("values"))
+                              for w in list(opts_row.winfo_children()) + list(btn_row.winfo_children())
+                              if isinstance(w, ttk.Combobox)}
+                    print("  Makefile dropdowns: test {} | regression {} | other {} | verbosity {}".format(
+                        *[combos.get(str(v), "-") for v in (test_var, reg_var, target_var, verb_var)]))
                     print("  Preselected: test '{}' | regression '{}' | other '{}' | seed '{}'".format(
                         test_var.get(), reg_var.get(), target_var.get(), seed_var.get()))
                     print("  Note:", [w.cget("text") for w in res_btn_row.winfo_children() if isinstance(w, ttk.Label)])
@@ -2291,7 +4153,7 @@ def gui():
                           len(P.wcanvas.find_all()), "| t0 after scroll:", P.wv_time(P.wv["t0"]))
         tabs.select(single)
         root.update()
-        print("GUI OK: single-file tab buttons:", ", ".join(w.cget("text") for w in srow2.winfo_children()))
+        print("GUI OK: single-file tab buttons:", ", ".join(w.cget("text") for f in (s_write, srow2, s_res_row) for w in f.winfo_children() if isinstance(w, ttk.Button)))
         need, got = single.winfo_reqheight(), single.winfo_height()
         print("  Single file tab height: needs {} px, gets {} px -> {} | result tabs height: {} px".format(
             need, got, "OK" if got >= need else "CUT OFF (bug)", S.nb.winfo_height()))
@@ -2329,7 +4191,7 @@ def gui():
                 text = S.out.get("1.0", "end").splitlines()
                 shown = [l for l in text if l.startswith(("time=", "addr =", "UVM_INFO")) and "RELNOTES" not in l]
                 print("  Single file {} -> type {} -> command '{}': console shows {} output lines, e.g. {}".format(
-                    f.name, kind_var.get(), cmd_var.get().split("   (in")[0].replace("Command used: ", ""),
+                    f.name, skind_var.get(), cmd_var.get().split("   (in")[0].replace("Command used: ", ""),
                     len(shown), shown[:2]))
                 print("    Log tab:", S.viewers["log"]["var"].get().split("   (")[0],
                       "| last console line:", [l for l in text if l.strip()][-1])
@@ -2362,7 +4224,16 @@ def gui():
             "dark" if was else "light", bg1, S.out.cget("background"), theme_text.get()))
         root.destroy()
         return
+    fill_recent()
+    last = next((p for p in load_settings().get("recent", []) if Path(p).is_dir()), None)
+    if last and not os.environ.get("OSSFLOW_NO_REOPEN"):
+        try:
+            set_project(last, quiet=True)       # the project used last time opens again
+        except Exception as exc:                # a broken old project must never stop the window
+            P.out.insert("end", "(could not reopen {}: {})\n".format(last, exc), "warn")
+    switch_side()           # fill the Design column for the tab shown at start
     root.after(100, pump)
+    root.after(1500, watch_makefile)
     root.mainloop()
 
 
@@ -2377,11 +4248,34 @@ def selftest(workdir, with_uvm):
         results.append(ok)
         print("{:<50} {}  {}".format(name, "PASS" if ok else "FAIL", info), flush=True)
 
-    names = ["design_seq_det", "sv_project", "counter"] + (["uvm_project"] if with_uvm else [])
+    names = ["design_alu", "design_seq_det", "sv_project", "counter"] + (["uvm_project"] if with_uvm else [])
     for ex in names:
         shutil.copytree(EXAMPLES / ex, work / ex)
     lines = []
     collect = lines.append
+    # a lab-style UVM Makefile: tests in file order, UVM test names, verbosity, project type
+    lab = work / "lab_uvm" / "sim"
+    lab.mkdir(parents=True)
+    (lab / "Makefile").write_text(
+        "TEST1 = ram_single_addr_test\nTEST2 = ram_ten_addr_test\nVERBOSITY ?= UVM_MEDIUM\nUVM_HOME ?= x\n"
+        "help:\n\t@echo help\nsv_cmp:\n\t@echo cmp\nrun_test: sv_cmp\n\t$(call run_tc,1,$(TEST1))\n"
+        "run_test1:\n\t./simv +UVM_TESTNAME=$(TEST2)\nTC3:\n\t./simv +UVM_TESTNAME=my_third_test\n"
+        "regress: run_test run_test1\nreport:\n\t@echo r\ncov:\n\t@echo c\nclean:\n\t@echo c\n", newline="\n")
+    flow, rd = detect(work / "lab_uvm")
+    text = makefile_text(rd)
+    tests = [t for t in make_targets(rd) if is_test_target(t)]
+    check("lab Makefile: flow make, type uvm", (flow, guess_kind(flow, rd)) == ("make", "uvm"), flow)
+    check("lab Makefile: tests in order", tests == ["run_test", "run_test1", "TC3"], " ".join(tests))
+    check("lab Makefile: UVM test names", [uvm_test_of(text, t) for t in tests] ==
+          ["ram_single_addr_test", "ram_ten_addr_test", "my_third_test"])
+    check("lab Makefile: verbosity variable", verbosity_var(text) == "VERBOSITY")
+    check("folder names: a/b ok, .. and spaces refused",
+          not folder_error("a/b_c") and folder_error("../x") and folder_error("my dir") and not folder_error("."))
+    flow, rd = detect(work / "design_alu")
+    check("detect design_alu", flow == "design", flow)
+    lines.clear()
+    check("design_alu: make sim passes", run_make(rd, "sim", collect) == 0
+          and any("PASS: all checks passed" in l for l in lines))
     flow, rd = detect(work / "design_seq_det")
     check("detect design_seq_det", flow == "design", flow)
     for t in ("sim", "lint", "synth", "schematic", "fsm", "report"):

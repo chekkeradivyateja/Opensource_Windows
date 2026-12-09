@@ -1,6 +1,6 @@
 # Open-Source Verilog Design & Verification Flow on Windows: Trainee Guide
 
-Version v0.4.0 (pilot). Every command below was run exactly as written on one Windows 11 PC (Nov-Dec 2026).
+Version v0.5.0 (pilot). Every command below was run exactly as written on one Windows 11 PC (Nov-Dec 2026).
 Opening windows (Surfer, browser, gvim) was checked by eye. Installation: [INSTALL.md](INSTALL.md).
 
 This guide uses one folder of free tools (the "bundle"). It covers the full flow:
@@ -67,14 +67,31 @@ All three use the same project folders and the same Makefiles, so you can, for e
 run `make sim` in the terminal, and then open the coverage report from the launcher.
 
 **Launcher in short:**
-1. **New project** creates a copy of an example in `~/vlsi_work/<name>`.
-   **Browse** opens a project you already have.
+1. **New project** makes a project folder. Choose the type:
+   - **Design project (empty)**: your own design. Choose the HDL language (**Verilog** or **SystemVerilog**); you
+     get `rtl/`, `tb/` and `simdir/` with a ready Makefile. Then **Add files** copies your files in (subfolders
+     are fine, e.g. `rtl/alu/`), and the launcher finds the design top and testbench top by itself
+     (change them in the **Design top** / **Testbench top** boxes, or right-click a module in the hierarchy).
+   - The examples: an 8-bit ALU, a sequence detector (FSM), an SV testbench, a UVM testbench.
+   - **Your own folders**: empty folders with the names you type.
+
+   **Browse** opens a project you already have: click its **Makefile** (in `sim/` or `simdir/`), or any file in
+   the project. **Recent** lists the last 8 projects. The project you used last opens again by itself at the
+   next start.
 2. **New file** asks for the module name and type (`.v` or `.sv`), creates the file and opens it in gvim.
    **Edit RTL** and **Edit testbench** open existing files. Save with **Ctrl+S**.
-3. Click a step:
-   - Design: **Simulate**, **Waveform**, **Lint**, **Synthesize**, **Schematic**, **Gate schematic**,
-     **FSM diagram**, **Full report**.
+3. Click a step (or double-click it under **Processes** on the left):
+   - Design: **Compile**, **Simulate**, **Waveform**, **Lint**, **Synthesize**, **Schematic**, **Gate schematic**,
+     **FSM diagram**, **Gate-level sim**, **Coverage**, **Full report**. (**Gate-level sim** and **Coverage** are
+     there in design projects made with v0.5.0 or later; see A11.)
    - SV/UVM: **Run test** (Test, Seed, Save waveform), **Regression**, **Waveform**, **Synthesize**.
+   - Basic flow (`TC1`, `TC2` tests): choose the **Testbench top** (it is written into the Makefile as `TOP`).
+     A red note says when the Makefile's `TOP` is not a module of your project, or when it does not compile
+     a `.v` testbench file.
+   - **Lint**, **Synthesize**, **Schematic**, **Gate schematic** and **FSM diagram** are in their own row
+     (**Check and synthesize** under Processes). Every project with design files in `rtl/` has them. When the
+     project's Makefile has no such step, the launcher runs Yosys on the `rtl/` files itself and writes the
+     results into `yosys/` in the run folder; your Makefile is not changed.
    - **Your own Makefile** (for example a lab Makefile with `TC1`, `TC2`, `regress_12`, `report_12`):
      **Browse** to the project folder or straight to its `sim/` folder. The launcher reads the targets from
      the Makefile: **Test** lists `TC1`, `TC2`, ... (**Run test**; **Seed** is optional and is passed as
@@ -103,24 +120,42 @@ run `make sim` in the terminal, and then open the coverage report from the launc
      and white. The choice is remembered for next time.
    - **Terminal here** opens the OSS Flow terminal in the project's run folder (Project tab) or in the
      chosen file's folder (Single file tab).
+   - **Help** shows the version, a quick start and tips, and opens this guide, the terminal cheat sheet and
+     the tool versions.
+   - Closing the window while a step runs asks first, then stops that step (no tool keeps running unseen).
 6. The bottom line always shows the real command, for example `Command used: make regress`.
    Type the same command in the terminal and you get the same result.
-   On its left, the **status** in coloured text: `| READY |` grey, `| RUNNING 12 s |` blue (seconds count up),
-   `| DONE (30 s) |` green, `| DONE 3 warnings |` amber, `| DONE 1 error/fail line in the output |` or
-   `| FAILED exit 2 |` red, `| STOPPED |` grey after **Stop**.
-7. **Results open in tabs below the buttons**, inside the same window:
+   On its left, the **status** in coloured text, with the time in min:sec: `| READY |` grey,
+   `| RUNNING 1:32 |` blue (counts up), `| DONE (0:30) |` green, `| DONE 3 warnings |` amber,
+   `| DONE 1 error/fail line in the output |` or `| FAILED exit 2 |` red, `| STOPPED |` grey after **Stop**.
+   After one minute the Console says that a long compile is normal (UVM: several minutes), and that a
+   simulation that never ends usually has no `$finish`.
+7. **The window**: on the left, the **Design** column: the **hierarchy** (top modules, their sub-modules with
+   their files, then **Files by folder**; double-click opens the file in gvim, right-click for more) and
+   **Processes** (every step with its last result; double-click runs it). Drag the bars between the panels to
+   make them bigger or smaller (left / right, and between hierarchy and Processes up / down). Both tabs
+   (Single file and Project) look the same.
+8. **Results open in tabs below the buttons**, inside the same window:
 
    | Tab | Shows |
    |---|---|
-   | **Console** | live output of the running step |
+   | **Console** | live output of the running step. **Lines with a file and line number are underlined: double-click one and gvim opens at that line** (Verilator, Icarus, Yosys, make and UVM messages). Paths are shown tidy (`../rtl/alu.sv:12`) |
    | **Log** | the simulation log of the last run (fills in automatically after Simulate) |
    | **Report** | lint report, synthesis statistics, full flow report |
    | **Coverage** | code coverage (overall, per module, per instance) and functional coverage (covergroup → coverpoint / cross → every bin with its hit count, HIT green / MISSED red; covergroup % = average of its coverpoints, as in VCS/Questa), coloured green / amber / red. **Double-click any row** (line, toggle, branch, expr, a module, a covergroup, a coverpoint, a bin) for a details table (centred columns, striped rows): every bin or point with its hits and file:line, missed first, "Show missed only", click a column title to sort; double-click a row to open that line in gvim |
    | **Schematic** / **FSM** | RTL or gate schematic and the FSM diagram as pictures, with zoom |
-   | **Waveform** | built-in VCD viewer: pick signals on the left, **Zoom in/out/Fit**, scroll, click in the waves for a cursor with values. **Open in Surfer** for FST files, big files or more features |
+   | **Waveform** | built-in viewer for VCD and FST files: pick signals on the left, **Zoom in/out/Fit**, scroll, click in the waves for a cursor with values. **Open in Surfer** for big files or more features |
+
+   Console, Log and Report: **Ctrl+F** (or the **Find** box) finds text, Enter = next, Shift+Enter = previous,
+   with a count (`3 of 7`). Tick **Errors and warnings only** to hide all other lines.
 
    Waveform tips: double-click a signal name to add it. Click a name, then **Remove**. Ctrl + mouse wheel zooms;
-   Shift + mouse wheel scrolls in time.
+   Shift + mouse wheel scrolls in time. **Shift+click** sets a second, blue marker and shows the time between
+   cursor and marker. **< Prev edge / Next edge >** (or the Left / Right arrow keys) move the cursor to the
+   previous / next change of the selected signal (no signal selected: of any shown signal). Right-click a signal
+   name for its **radix** (Hex, Unsigned decimal, Signed decimal, Binary), **Move up / Move down** and **Remove**.
+   The shown signals and their radix are saved next to the waveform (`dump.vcd` → `dump.vcd.signals`) and come
+   back the next time you open that waveform.
 
 ## 3. Single files: quick tests like `vcs file.sv -R` or `qrun file.sv`
 
@@ -131,7 +166,10 @@ a Makefile. Put the file in a folder without spaces and run it directly.
 1. **New file...**: choose the folder (Browse), type the file name, and choose the type: **Verilog (.v)**,
    **SystemVerilog (.sv)** or **UVM (.sv)**. Keep "Start with a small working example" ticked, so you start from code
    that already prints something. The file opens in **gvim**.
-   Or use **Choose file...** to pick an existing file.
+   Or use **Choose file...** to pick an existing file. Hold **Ctrl** to pick several files that belong
+   together (package + design + testbench); packages are compiled first. The output (log, build folder) is
+   named after the first file compiled. In the hierarchy, right-click another file →
+   **Add to the files compiled** adds it.
 2. Write your code in gvim and save it (**Ctrl+S**).
 3. Click **Compile**, then **Simulate**. Your `$display` output appears in the **Console** tab, and the **Log** tab
    keeps a copy.
@@ -157,7 +195,7 @@ counter, does nothing by itself: choose the testbench file.
 | Both | `svrun my_file.sv` / `vrun my_file.v` | **Compile + Simulate** | `vcs -R` / `qrun` |
 | Lint (-Wall) | `svrun my_file.sv --lint` / `vrun my_file.v --lint` | **Lint** | |
 | Edit the file | `gvim my_file.sv` | **Edit** | |
-| Several files | `uvmrun my_if.sv my_pkg.sv top.sv --compile` (compile order: interfaces, packages, top) | terminal only | |
+| Several files | `uvmrun my_if.sv my_pkg.sv top.sv --compile` (compile order: interfaces, packages, top) | **Choose file** with Ctrl+click, or right-click a file → **Add to the files compiled** | |
 | UVM test name, seed and so on | `uvmrun tb.sv --sim +UVM_TESTNAME=my_test +UVM_VERBOSITY=UVM_HIGH` | type it in **Arguments**, then **Simulate** | `./simv +UVM_TESTNAME=...` |
 | Waveform | compile with `--waves` (your code needs `$dumpfile`/`$dumpvars`), then `surfer dump.vcd` | `--waves` in **Arguments**, then **Open waveform...** | |
 | Coverage | compile and simulate with `--cov` (prints code + functional coverage) | `--cov` in **Arguments** | |
@@ -317,6 +355,35 @@ gvim Makefile
 
 In the `EDIT HERE` block, set `TOP` (design module), `TB_TOP` (testbench module) and `DETECT`.
 Leave `DETECT` empty if your design has no FSM. Then follow steps A2 to A9.
+
+### A11. Design project from the launcher (Verilog or SystemVerilog)
+
+**New project → Design project (empty)** uses a newer Makefile (`/templates/design_project/Makefile`).
+Compared with A10 it also:
+- reads every `.v` / `.sv` file in `rtl/` and `tb/` **and their subfolders**, files with a `package` first
+  (`make files` prints the compile order);
+- copies memory files (`.hex`, `.mem`, `.dat`, `.bin`) from `rtl/` and `tb/` into `simdir/`, so
+  `$readmemh("data.hex", ...)` finds them;
+- adds the waveform by itself when the testbench has no `$dumpfile` (all signals of `TB_TOP` into `dump.vcd`);
+- with `HDL = systemverilog` simulates with **Verilator** (packages, classes, `randomize`, assertions); with
+  `HDL = verilog` with **Icarus Verilog**;
+- stops a simulation after `SIM_TIMEOUT` seconds (default 120): `SIMULATION STOPPED after 120 s: does the
+  testbench call $finish?`;
+- synthesizes SystemVerilog RTL too: **sv2v** first turns it into Verilog (`rtl_sv2v.v`), then Yosys reads that.
+
+Two more steps:
+
+```bash
+make gls     # gate-level simulation: Synthesize, then synth_out.v + your testbench -> gls_report.txt, gls/dump.vcd
+make cov     # code coverage (line, toggle, branch, expression) -> cov_report.txt, cov_annot/
+```
+
+- **Gate-level sim** runs the netlist with the same testbench in its own folder `gls/`, so the RTL waveform
+  `dump.vcd` stays. The gates have no delays (zero-delay simulation). Compare `gls_report.txt` with
+  `sim_report.txt`: the same checks must pass.
+- **Coverage** builds with Verilator `--coverage` and runs the testbench once; the launcher shows the numbers
+  in the Coverage tab. Coverage is saved only when the simulation ends normally (`$finish`), not after `$fatal`
+  or a failed assertion.
 
 ---
 

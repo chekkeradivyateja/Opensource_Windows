@@ -8,7 +8,7 @@ set "ROOT=%ROOT:~0,-1%"
 set "MSYSTEM=UCRT64"
 set "CHERE_INVOKING=1"
 set "MSYS2_PATH_TYPE=inherit"
-set "PATH=%ROOT%\opt\surfer;%ROOT%\opt\graphviz\bin;%ROOT%\ucrt64\bin;%ROOT%\usr\bin;%SystemRoot%\System32;%SystemRoot%;%SystemRoot%\System32\WindowsPowerShell\v1.0"
+set "PATH=%ROOT%\opt\surfer;%ROOT%\opt\graphviz\bin;%ROOT%\opt\sv2v;%ROOT%\ucrt64\bin;%ROOT%\usr\bin;%SystemRoot%\System32;%SystemRoot%;%SystemRoot%\System32\WindowsPowerShell\v1.0"
 set "UVM_HOME=%ROOT:\=/%/opt/uvm/src"
 if not defined HOME set "HOME=%USERPROFILE%"
 rem Prompt "OSS Flow <folder>" and window title "OSS Flow Terminal" (MSYSTEM stays UCRT64: it puts the tools on PATH)

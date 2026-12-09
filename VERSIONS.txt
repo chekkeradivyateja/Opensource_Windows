@@ -1,5 +1,5 @@
 Open-source Verilog design + verification flow for Windows (64-bit)
-Bundle build: release v0.4.0, 1 Dec 2026 (pre-release for the trainee pilot)
+Bundle build: release v0.5.0, 9 Dec 2026 (pre-release for the trainee pilot)
 
 Tool                Version                      Source
 ------------------  ---------------------------  ------------------------------------------------------------
@@ -21,6 +21,9 @@ UVM                 1800.2-2020 3.1              github.com/verilator/uvm @ 656f
                                                  archive sha256 fd28a1b0a789376dd83c3903f4f06cc38d4e5969f64062bea36da8e88c0c07b8
                                                  patched: uvm_component.svh lines 2608, 2671 (clone -> clone_flag)
                                                  used with +define+UVM_NO_DPI on Windows
+sv2v                0.0.13                       github.com/zachjs/sv2v sv2v-Windows.zip (SystemVerilog -> Verilog for Yosys)
+                                                 zip sha256 5fd5ae5177d88999e333db21cdfa1796e60e557586df10bc0bdd378b94e9eb71
+                                                 (size 6,008,450 bytes = GitHub release asset); BSD-3-Clause
 vim / vi            9.2.1373                     MSYS2 vim 9.2.1373-1 (terminal editor; "vi" starts vim)
 gvim                9.2.1398                     github.com/vim/vim-win32-installer gvim_9.2.1398_x64.zip
                                                  sha256 0161b9deb47f10c788e9965e1b2ca96604a2b0aed9e68b99c562ba806d8f3566

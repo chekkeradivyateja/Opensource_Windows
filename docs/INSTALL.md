@@ -8,21 +8,25 @@ steps by hand.
 
 ## Way A: one-click installer (recommended)
 
-1. Download **`install_oss_flow.cmd`** from the
-   [Releases](https://github.com/chekkeradivyateja/Opensource_Windows/releases) page, or from the repository:
-   open the file, then click **Download raw file**.
+1. Get **`install_oss_flow.cmd`** in one of these ways:
+   - **Direct link** (no GitHub page to look at; your trainer can share it in a message or behind a short link):
+     <https://github.com/chekkeradivyateja/Opensource_Windows/releases/download/v0.5.0/install_oss_flow.cmd>
+   - From the [Releases](https://github.com/chekkeradivyateja/Opensource_Windows/releases) page.
+   - **From a shared folder or USB stick** prepared by your trainer, with `install_oss_flow.cmd` **and**
+     `oss_flow_windows_v0.5.0.zip` in the **same folder**: the installer then uses that ZIP and downloads nothing
+     (no internet needed, much faster in a classroom). It still checks the SHA-256 first.
 2. **Double-click** `install_oss_flow.cmd`.
    - If Windows shows **"Windows protected your PC"**, click **More info → Run anyway**. The file is a plain text
      script; you can open it in Notepad and read it first.
 3. A window shows each step:
    1. checks your PC
-   2. downloads the tools (about 420 MB) and **checks the SHA-256**
+   2. downloads the tools (about 420 MB), or uses the ZIP next to the installer, and **checks the SHA-256**
    3. unpacks them to `C:\oss_flow_bundle`
    4. creates the shortcuts **OSS Flow** and **Verification Terminal** on the desktop and in the Start menu
       (with icons; right-click → Show more options → Pin to taskbar to pin them)
    5. runs a **self-test**
 
-   It ends with `DONE: OSS Flow v0.4.0 is installed and working.`
+   It ends with `DONE: OSS Flow v0.5.0 is installed and working.`
 4. Press a key to close the window, then start **OSS Flow** from the desktop.
 
 **Options.** Open a Command Prompt in the folder that has the installer, then run one of these:
@@ -30,7 +34,7 @@ steps by hand.
 | Command | What it does |
 |---|---|
 | `install_oss_flow.cmd --check` | checks your PC only and changes nothing |
-| `install_oss_flow.cmd --zip D:\oss_flow_windows_v0.4.0.zip` | **offline** install from a ZIP on a USB stick or shared drive |
+| `install_oss_flow.cmd --zip D:\oss_flow_windows_v0.5.0.zip` | **offline** install from a ZIP in another folder (not needed when the ZIP is next to the installer) |
 | `install_oss_flow.cmd --dir D:\oss_flow_bundle` | installs to another folder (no spaces) |
 | `install_oss_flow.cmd --uninstall` | removes the shortcuts and moves the tools folder to a backup name |
 
@@ -47,9 +51,9 @@ If the installer reports a FAIL, it says what to do. The full log is in your Tem
 ### 1. Download
 
 1. Go to <https://github.com/chekkeradivyateja/Opensource_Windows/releases>.
-2. Under the newest release (**v0.4.0**), click these two files to download them:
-   - `oss_flow_windows_v0.4.0.zip` (the tools)
-   - `oss_flow_windows_v0.4.0.zip.sha256` (its checksum)
+2. Under the newest release (**v0.5.0**), click these two files to download them:
+   - `oss_flow_windows_v0.5.0.zip` (the tools)
+   - `oss_flow_windows_v0.5.0.zip.sha256` (its checksum)
 
    They go to your **Downloads** folder.
 
@@ -63,16 +67,16 @@ This makes sure the file is complete and unchanged.
    A PowerShell window opens in that folder.
 2. Type this command (or copy it) and press **Enter**:
    ```powershell
-   (Get-FileHash .\oss_flow_windows_v0.4.0.zip -Algorithm SHA256).Hash
+   (Get-FileHash .\oss_flow_windows_v0.5.0.zip -Algorithm SHA256).Hash
    ```
-3. Open `oss_flow_windows_v0.4.0.zip.sha256` with Notepad. The long code in it must be **exactly the same** as
+3. Open `oss_flow_windows_v0.5.0.zip.sha256` with Notepad. The long code in it must be **exactly the same** as
    the output of step 2 (capital or small letters do not matter).
    - **Same:** continue.
    - **Different:** delete the zip and download it again. If it is still different, report it (see README).
 
 ### 3. Unzip
 
-1. Right-click `oss_flow_windows_v0.4.0.zip` and choose **Extract All...**.
+1. Right-click `oss_flow_windows_v0.5.0.zip` and choose **Extract All...**.
 2. As the destination, type `C:\` and click **Extract**. This takes a few minutes (about 30,000 files).
 3. You now have the folder **`C:\oss_flow_bundle`**.
 

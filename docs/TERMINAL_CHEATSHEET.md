@@ -45,6 +45,17 @@ cp -r /examples/design_seq_det . && cd design_seq_det/simdir
 
 Own design: set `TOP`, `TB_TOP`, `DETECT` at the top of the Makefile. One module per file, file named after it.
 
+Design projects made with **New project → Design project (empty)** (Makefile from `/templates/design_project/`)
+also have:
+
+| Command | Does | Output |
+|---|---|---|
+| `make files` | list the files read (subfolders too) and the compile order (packages first) | |
+| `make compile` | compile only (Icarus; Verilator when `HDL = systemverilog`) | `compile.log` (SV) |
+| `make gls` | synthesize, then simulate the netlist with the testbench | `gls_report.txt`, `gls/dump.vcd` |
+| `make cov` | code coverage (Verilator `--coverage`) | `cov_report.txt`, `cov_annot/` |
+| `make sim SIM_TIMEOUT=300` | longer simulation time limit (default 120 s) | |
+
 ## 3. SV verification project (`.sv` + SVA)
 
 ```bash

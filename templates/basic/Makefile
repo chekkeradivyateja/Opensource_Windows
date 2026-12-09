@@ -17,7 +17,7 @@
 TOP    ?= tb_top
 # 2. Design and testbench files (packages must come before the files that import them)
 RTL    ?= $(wildcard ../rtl/*.sv ../rtl/*.v)
-TB     ?= $(wildcard ../tb/*.sv)
+TB     ?= $(wildcard ../tb/*.sv ../tb/*.v)
 # 3. Tests run by 'make regress' (TCn -> plusarg +TESTn)
 TESTS  ?= TC1 TC2
 # 4. Top design module (used by 'make synth')

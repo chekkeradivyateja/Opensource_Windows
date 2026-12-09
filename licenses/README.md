@@ -10,6 +10,7 @@ Inside the release bundle, the licence texts are here:
 |---|---|
 | MSYS2 packages (Verilator, GCC, Icarus, Yosys, Python, z3, make, perl, lcov, lz4, vim, bash, ...) | `ucrt64\share\licenses\<package>\` and `usr\share\licenses\<package>\` (where the package ships one) |
 | UVM (Apache-2.0) | `opt\uvm\LICENSE.txt`, `opt\uvm\NOTICE.txt` |
+| sv2v (BSD-3-Clause) | `opt\sv2v\LICENSE`; licences of the libraries built into `sv2v.exe`: `opt\sv2v\NOTICE` |
 | gvim (Vim licence) | `opt\gvim\vim\vim92\LICENSE.txt` (as shipped in the official ZIP) |
 | Graphviz (EPL-2.0) | **to be added**: the official Windows ZIP has no licence file. The text is at <https://graphviz.org/license/> |
 | Surfer (EUPL-1.2) | **to be added**: the official Windows ZIP has no licence file. The text is at <https://eupl.eu/1.2/en/> |

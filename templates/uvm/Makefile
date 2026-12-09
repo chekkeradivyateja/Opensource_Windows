@@ -154,7 +154,13 @@ regress: build
 # Verilator's built-in std package (verilated_std.sv) is removed from the reports,
 # so the numbers show only your design and testbench.
 cov:
-	@ls cov/*.dat >/dev/null 2>&1 || { echo "No coverage files in cov/. Run 'make run' or 'make regress' first."; exit 1; }
+	@if ! ls cov/*.dat >/dev/null 2>&1; then \
+	  if ls logs/*.log >/dev/null 2>&1; then \
+	    echo "No coverage was saved. Verilator writes coverage only when a test ends normally (\$$finish);"; \
+	    echo "a test that stops with an error (\$$fatal, a failed assertion, UVM_FATAL) saves none."; \
+	    echo "Fix the failing test, or run a passing test, then click Coverage again."; \
+	  else echo "No coverage files in cov/. Run 'make run' or 'make regress' first."; fi; exit 1; fi
+	@for l in logs/*.log; do t=$$(basename $$l .log); [ -e cov/$$t.dat ] || echo "Note: $$t saved no coverage (it did not end normally); it is not in the numbers."; done
 	verilator_coverage --write coverage_all.dat cov/*.dat
 	grep -v verilated_std.sv coverage_all.dat > coverage.dat
 	verilator_coverage --report summary,hier coverage.dat > cov_report.txt
