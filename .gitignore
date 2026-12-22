@@ -31,3 +31,7 @@ code_coverage.html
 functional_coverage.html
 uvm_cov_off.vlt
 __pycache__/
+
+# compiled UVM library (goes into the release bundle, not into git)
+uvm_fast/shared/
+cov_details.txt

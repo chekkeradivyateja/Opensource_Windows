@@ -74,7 +74,7 @@ def tool_env():
     env = dict(os.environ)
     sysroot = env.get("SystemRoot", r"C:\Windows")
     env["PATH"] = ";".join([
-        str(BUNDLE / "opt" / "surfer"), str(BUNDLE / "opt" / "graphviz" / "bin"), str(BUNDLE / "opt" / "sv2v"),
+        str(BUNDLE / "opt" / "surfer"), str(BUNDLE / "opt" / "graphviz" / "bin"), str(BUNDLE / "opt" / "sv2v"), str(BUNDLE / "opt" / "ovf_cov"),
         str(BUNDLE / "ucrt64" / "bin"), str(BUNDLE / "usr" / "bin"),
         sysroot + r"\System32", sysroot, sysroot + r"\System32\WindowsPowerShell\v1.0"])
     env["MSYSTEM"] = "UCRT64"
@@ -633,7 +633,7 @@ def make_files(folder, limit=50):
     if not folder.is_dir():
         return out
     for dp, dns, fns in os.walk(folder):
-        dns[:] = sorted(d for d in dns if not SKIP_DIR_RE.search(d) and not d.startswith(("svrun_", "obj_dir")))
+        dns[:] = sorted(d for d in dns if not SKIP_DIR_RE.search(d) and not d.startswith(("svrun_", "vrun_", "obj_dir")))
         for fn in sorted(fns):
             if MAKE_FILE_RE.match(fn):
                 out.append(Path(dp) / fn)
@@ -649,7 +649,7 @@ def hdl_files(folder, limit=400):
     if not folder.is_dir():
         return out
     for dp, dns, fns in os.walk(folder):
-        dns[:] = sorted(d for d in dns if not SKIP_DIR_RE.search(d) and not d.startswith(("svrun_", "obj_dir")))
+        dns[:] = sorted(d for d in dns if not SKIP_DIR_RE.search(d) and not d.startswith(("svrun_", "vrun_", "obj_dir")))
         for fn in sorted(fns):
             if fn.lower().endswith(HDL_EXTS + HDL_INC_EXTS) and fn != "oss_dump.v":
                 out.append(Path(dp) / fn)
@@ -2401,7 +2401,7 @@ def gui():
             set_status("running", "RUNNING  {}".format(min_sec(secs)))
             if secs == 60:      # once per run
                 state["panel"].out.insert("end", (
-                    "== still running after 1:00 (min:sec). A long compile is normal (UVM: several minutes). A simulation that "
+                    "== still running after 1:00 (min:sec). A long compile is normal for a large UVM project. A simulation that "
                     "never ends usually means the testbench has no $finish: press Stop.\n"), "warn")
                 state["panel"].out.see("end")
             root.after(1000, lambda: tick_running(started))
@@ -2604,7 +2604,10 @@ def gui():
         f = Path(f)
         d, n = f.parent, f.stem
         cands = [d / ("svrun_" + n), d / ("svrun_" + n + ".build.txt"), d / (n + ".log"), d / (n + ".out"),
-                 d / (n + ".coverage.dat"), d / (n + "_cov_report.txt"), d / (n + "_cov_annot")]
+                 d / (n + ".coverage.dat"), d / (n + "_cov_report.txt"), d / (n + "_cov_annot"),
+                 d / (n + "_cov_html"), d / ("vrun_" + n)]
+        if any((d / (t + n)).is_dir() for t in ("svrun_", "vrun_")):
+            cands.append(d / (n + ".vcd"))                   # the waveform that -w writes
         try:
             m = re.search(r'\$dumpfile\s*\(\s*"([^"]+)"', f.read_text(errors="replace"))
         except OSError:
@@ -2941,7 +2944,7 @@ def gui():
         where, cmd = single_file_command(f, lint=lint, extra="" if lint else args_var.get(),
                                          mode="" if lint else mode, kind=kind, more=state.get("single_more", []))
         if kind == "UVM" and mode in ("", "compile"):
-            S.out.insert("end", "\nUVM file: the first compile takes several minutes. Simulate reuses it.\n", "warn")
+            S.out.insert("end", "\nUVM file: the first compile takes up to a minute, longer without the quick build. Simulate reuses it.\n", "warn")
         name = Path(f).stem
 
         def loaded(rc):
@@ -2959,8 +2962,8 @@ def gui():
         if vcds:
             S.wv_load(vcds[0])
         else:
-            info("No .vcd file in {}.\nYour code needs $dumpfile(\"dump.vcd\"); $dumpvars; and for .sv files put "
-                 "--waves in Arguments, then Compile and Simulate. Or use 'Open VCD...' in the Waveform tab."
+            info("No .vcd file in {}.\nPut --waves in Arguments, "
+                 "then Compile and Simulate. Or use 'Open VCD...' in the Waveform tab."
                  .format(folder))
 
     def single_coverage():
@@ -3552,7 +3555,7 @@ def gui():
         button(res_btn_row, "Coverage", lambda: run(cov_target, lambda: P.show_coverage(cov_file)))
         button(res_btn_row, "Open log", open_log)
         hint = "(results open in the tabs below"
-        hint += "; first UVM compile: several minutes, about 3.5 GB RAM)" if flow == "uvm" else ")"
+        hint += "; a UVM compile needs about 1 to 1.6 GB of free RAM)" if flow == "uvm" else ")"
         skipped = basic_tb_skipped(rd) if flow == "basic" else []
         if skipped:
             ttk.Label(res_btn_row, foreground="#c62828", text=(
@@ -4402,6 +4405,9 @@ def selftest(workdir, with_uvm):
     where, cmd = single_file_command(sf / "and2.v", lint=True)
     rc = run_make_shell(where, cmd, collect)
     check("single file: lint reports -Wall findings", rc != 0 and any("DECLFILENAME" in l for l in lines))
+    lines.clear()
+    rc = run_make_shell(sf, "python3 /usr/bin/test_flow_tool.py Verdict Sources CoveragePage Mistakes Flow", collect)
+    check("short commands: their own quick tests", rc == 0 and "OK" in " ".join(lines[-3:]), lines[-1] if lines else "no output")
     sk = module_skeleton("my_tb", True, ".v")
     check("new file: testbench skeleton has PASS line + dump", "PASS: all checks passed" in sk and "$dumpfile" in sk)
     if with_uvm:

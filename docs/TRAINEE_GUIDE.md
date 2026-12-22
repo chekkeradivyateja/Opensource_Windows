@@ -128,7 +128,7 @@ run `make sim` in the terminal, and then open the coverage report from the launc
    On its left, the **status** in coloured text, with the time in min:sec: `| READY |` grey,
    `| RUNNING 1:32 |` blue (counts up), `| DONE (0:30) |` green, `| DONE 3 warnings |` amber,
    `| DONE 1 error/fail line in the output |` or `| FAILED exit 2 |` red, `| STOPPED |` grey after **Stop**.
-   After one minute the Console says that a long compile is normal (UVM: several minutes), and that a
+   After one minute the Console says that a long compile is normal for a large UVM project, and that a
    simulation that never ends usually has no `$finish`.
 7. **The window**: on the left, the **Design** column: the **hierarchy** (top modules, their sub-modules with
    their files, then **Files by folder**; double-click opens the file in gvim, right-click for more) and
@@ -197,19 +197,21 @@ counter, does nothing by itself: choose the testbench file.
 | Edit the file | `gvim my_file.sv` | **Edit** | |
 | Several files | `uvmrun my_if.sv my_pkg.sv top.sv --compile` (compile order: interfaces, packages, top) | **Choose file** with Ctrl+click, or right-click a file → **Add to the files compiled** | |
 | UVM test name, seed and so on | `uvmrun tb.sv --sim +UVM_TESTNAME=my_test +UVM_VERBOSITY=UVM_HIGH` | type it in **Arguments**, then **Simulate** | `./simv +UVM_TESTNAME=...` |
-| Waveform | compile with `--waves` (your code needs `$dumpfile`/`$dumpvars`), then `surfer dump.vcd` | `--waves` in **Arguments**, then **Open waveform...** | |
+| Waveform | `svrun my_file.sv --waves`, then `surfer my_file.vcd` (or the name in your `$dumpfile`) | `--waves` in **Arguments**, then **Open waveform...** | |
 | Coverage | compile and simulate with `--cov` (prints code + functional coverage) | `--cov` in **Arguments** | |
 
-**Typical UVM loop:** **Compile** once (several minutes), then **Simulate** as often as you like with different
+All of these have a short form (`-c`, `-s`, `-l`, `-w`, `-C`); see section 0 of [TERMINAL_CHEATSHEET.md](TERMINAL_CHEATSHEET.md).
+
+**Typical UVM loop:** **Compile** once (up to a minute), then **Simulate** as often as you like with different
 `+UVM_TESTNAME`, seeds or verbosity (seconds each). After you change a file, **Compile** again.
 
 - **The top module is found automatically**: it's the module that nothing else instantiates. If there are several,
   choose one with `--top NAME`.
 - **UVM is detected automatically.** If the file uses `uvm_pkg`, `uvm_macros` or `extends uvm_...`, the UVM library
-  is added. The first UVM build takes a few minutes; later runs of the same files reuse it.
-- **Output:** the run is printed and saved in `<file name>.log`. The build folder is `svrun_<file name>/`.
+  is added. The compiled UVM library is shared by all your UVM files; only your own classes are compiled.
+- **Output:** the run is printed and saved in `<file name>.log`. The build folder is `svrun_<file name>/` (`vrun_<file name>/` for `vrun`).
 - `svrun` and `vrun` print `RESULT: FAIL` when the run reports `%Error`, a failed assertion, `UVM_ERROR` or
-  `UVM_FATAL`.
+  `UVM_FATAL`, or when your testbench prints `FAIL`.
 
 Example (a constraint exercise saved as `const_top.sv`):
 ```systemverilog
@@ -473,9 +475,11 @@ Copy `/templates/sv/Makefile` into your `sim/` folder and edit the `EDIT HERE` b
 ## Part C: UVM
 
 Before you start:
-- A UVM build takes **about 6–8 minutes** and needs **about 3.5 GB of free RAM**.
-  Close other programs before building. Every change to the testbench or design (or a different
-  `WAVE_FMT`) means a new build; running more tests with the same build takes only seconds.
+- With the quick build the first UVM compile of the example took **21 s** on the test PC and an edit in one class
+  **15 s**; it needs **about 1 to 1.6 GB of free RAM**. (The plain Verilator build, `FAST=0`, takes 4–8 minutes and 3.5 GB.)
+  Waveforms and coverage have their own builds (see the three stages below).
+- The very first compile on a PC can take 3 to 5 minutes more, if your project uses UVM in a way that the ready-made
+  library files do not cover (for example your own `+define+UVM_...`). This happens once.
 - Your test must print `TEST PASSED` in `report_phase`. The flow passes a test only when the log has
   `TEST PASSED`, `UVM_ERROR :    0` and `UVM_FATAL :    0`. Do not trust the exit code alone.
 
@@ -498,7 +502,7 @@ make lint
 make lint_tb
 ```
 
-### C3. Run all UVM tests (first build takes several minutes)
+### C3. Run all UVM tests
 
 ```bash
 make regress
@@ -509,12 +513,28 @@ Good: `alu_smoke_test PASS`, `alu_random_test PASS`, `REGRESSION PASSED`.
 ### C4. Compile once, then simulate tests with options and waveforms
 
 ```bash
-make build                                         # Compile once (several minutes)
+make build                                         # Compile
 make sim TEST=alu_smoke_test                       # Simulate: seconds, no compile
-make sim TEST=alu_random_test SEED=7 WAVES=1       # another test/seed, still no compile
+make sim TEST=alu_random_test SEED=7               # another test/seed, still no compile
+make run TEST=alu_random_test SEED=7 WAVES=1       # with a waveform (the first time: compiles the waveform build)
 make waves TEST=alu_random_test
 ```
 In the OSS Flow window: **Compile**, then choose the test, seed and verbosity, and click **Simulate**.
+
+### Three stages: simulate, then waveforms, then coverage
+
+Each stage has its own build folder (`obj_fast/run`, `obj_fast/waves_vcd`, `obj_fast/cov`), so you only wait for what
+you use:
+
+| Stage | When | Command |
+|---|---|---|
+| 1. Compile + simulate | every day, every edit | `make run TEST=<name>` / `make regress` |
+| 2. Waveform | when you want to look at signals | `make run TEST=<name> SEED=<same seed> WAVES=1`, then `make waves TEST=<name>` |
+| 3. Coverage | at the end | `make cov` (builds with coverage, runs all `TESTS`, prints the report), `make covhtml` |
+
+The messages and results of a test are the same in every stage if the seed is the same. After an edit only the changed
+parts are compiled. `FAST=0` (for example `make run FAST=0`) uses the plain `verilator --binary` build instead.
+**The same seed gives other random values with `FAST=0`**, because the quick build solves simple constraints itself.
 
 ### C5. Coverage
 
@@ -541,7 +561,7 @@ Copy `/templates/uvm/Makefile` into your `sim/` folder and edit the `EDIT HERE` 
 | `%Warning-...` from `make lint` | Fix the line shown, then run sim and lint again. |
 | `No FSM found` | The design has no state machine Yosys can extract. Normal for non-FSM designs. |
 | `Cannot find include file` (UVM) | `make check` must show `UVM library: found`. Use the Verification Terminal. |
-| UVM build very slow or the PC freezes | Not enough free RAM. Close programs and keep `JOBS=1`. |
+| UVM build very slow or the PC freezes | Not enough free RAM. Close programs, or use `JOBS=1`. |
 | A program is blocked by Windows ("blocked by your organization") | Your PC blocks new programs. Ask your IT team. Do not try to bypass it. |
 
 ## Limits compared with paid tools (VCS, Questa, Verdi)
@@ -551,4 +571,4 @@ Copy `/templates/uvm/Makefile` into your `sim/` folder and edit the `EDIT HERE` 
   `uvm_config_db` are not available. Normal agent/env/scoreboard testbenches work.
 - The HTML coverage report shows line coverage. Other coverage types are in `cov_report.txt`.
 - There is no single coverage database or debugger like Verdi.
-- UVM builds take minutes, not seconds.
+- UVM builds take 15 s to about a minute after an edit, depending on the size of the testbench.

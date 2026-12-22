@@ -127,7 +127,7 @@ make report
 
 If both checks pass, the installation is complete. Continue with [TRAINEE_GUIDE.md](TRAINEE_GUIDE.md).
 
-**Optional UVM check (6–8 minutes, needs about 4 GB of free RAM):** in the terminal, run
+**Optional UVM check (about 1 minute, needs about 1 to 1.6 GB of free RAM):** in the terminal, run
 ```bash
 cd ~/vlsi_work && cp -r /examples/uvm_project . && cd uvm_project/sim && make regress
 ```

@@ -35,8 +35,10 @@
 
 | You see | What it means | What to do |
 |---|---|---|
-| Build takes many minutes | normal: UVM is compiled with your testbench | wait (6–8 min); later runs with the same build are fast |
-| PC very slow / build killed / `out of memory` | not enough free RAM | close programs; keep `JOBS=1`; at least 8 GB RAM needed |
+| `compiling the UVM library, once for this PC` | the ready-made UVM files do not fit your UVM options, so they are made once | wait 3–5 min; the next builds are fast |
+| Every UVM build takes 4–8 minutes | the plain build is used: `make` shows `FAST=0` in `make help`, or `opt\uvm_fast` is missing | do not set `FAST=0`; use the newest release |
+| Other random values than in an older version, with the same seed | the quick build solves simple constraints itself | normal; the same build and seed always give the same values |
+| PC very slow / build killed / `out of memory` | not enough free RAM | close programs; use `JOBS=1`; at least 8 GB RAM needed |
 | `Cannot find include file: 'uvm_macros.svh'` | UVM library not found | use `Verification_Terminal.cmd` or the OSS Flow window; `make check` must say `UVM library: found` |
 | Two `UVM_WARNING`s: `NO_DPI_USED`, `NO_VISIT_CHECK` | expected on Windows (UVM runs without its C part) | ignore |
 | The run "passes" but you expected a failure | the exit code of a UVM simulation is 0 even with UVM errors | the flow decides PASS/FAIL from the log (`TEST PASSED`, `UVM_ERROR : 0`); print `TEST PASSED` only when your scoreboard has no errors |

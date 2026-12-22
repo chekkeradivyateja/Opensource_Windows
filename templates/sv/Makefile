@@ -65,7 +65,10 @@ WAVEFILE := waves_$(TEST).$(WAVE_FMT)
 RUNARGS  := +TEST=$(TEST) +verilator+seed+$(SEED) +verilator+coverage+file+cov/$(TEST).dat \
             $(if $(filter 1,$(WAVES)),+WAVES +WAVE_FILE=$(WAVEFILE)) $(PLUSARGS)
 
-.PHONY: help check lint build sim run regress cov covhtml covopen waves gtkwave synth clean
+# coverage report page (ovf_cov.py on PATH: opt/ovf_cov of the OSS Flow); without it, or with OVF=: plain reports
+OVF      ?= $(patsubst %/ovf_cov.py,%,$(shell command -v ovf_cov.py 2>/dev/null))
+
+.PHONY: help check lint build sim run regress cov cov_miss covhtml covopen waves gtkwave synth clean
 
 help:
 	@echo "Targets:"
@@ -77,7 +80,8 @@ help:
 	@echo "      options: SEED=<n> WAVES=1 WAVE_FMT=vcd|fst PLUSARGS=\"+N=500\""
 	@echo "  make regress               run all tests in TESTS, print PASS/FAIL table"
 	@echo "  make cov                   merge coverage -> cov_report.txt, cov_annot/, cov_covergroup/"
-	@echo "  make covhtml               HTML line-coverage report -> cov_html/index.html"
+	@echo "  make cov_miss              only what is not covered (bins, lines, conditions)"
+	@echo "  make covhtml               HTML report (covergroups, bins, code)  -> cov_html/index.html"
 	@echo "  make covopen               open the HTML coverage report in the browser"
 	@echo "  make waves TEST=<name>     open waves_<name>.vcd/.fst in Surfer (run with WAVES=1 first)"
 	@echo "  make gtkwave TEST=<name>   same, in GTKWave"
@@ -133,19 +137,38 @@ cov:
 	verilator_coverage --write coverage_all.dat cov/*.dat
 	grep -v verilated_std.sv coverage_all.dat > coverage.dat
 	verilator_coverage --report summary,hier coverage.dat > cov_report.txt
-	@sed -n '1,/^Hierarchy/p' cov_report.txt | head -n -1
 	verilator_coverage --annotate cov_annot coverage.dat > /dev/null
 	verilator_coverage --filter-type covergroup --annotate cov_covergroup --annotate-points coverage.dat > /dev/null
+ifneq ($(OVF),)
+	@sed -n '1,/^Hierarchy/p' cov_report.txt | head -n -1
+	@python3 "$(OVF)/ovf_cov.py" report --only functional,cover
+	@python3 "$(OVF)/ovf_cov.py" report -o cov_details.txt > /dev/null
+	@echo "All details: cov_details.txt | only what is missed: make cov_miss | in the browser: make covhtml covopen"
+else
+	@sed -n '1,/^Hierarchy/p' cov_report.txt | head -n -1
 	@echo "Per-module and per-bin details: cov_report.txt | annotated sources: cov_annot/ | covergroup bins: cov_covergroup/"
+endif
+
+cov_miss:
+	@test -n "$(OVF)" || { echo "This needs the ovf_cov folder of the OSS Flow (OVF= switches it off)."; exit 1; }
+	@python3 "$(OVF)/ovf_cov.py" report --missed
 
 covhtml: cov
+ifneq ($(OVF),)
+	@python3 "$(OVF)/ovf_cov.py" html -o cov_html > /dev/null
+else
 	verilator_coverage --write-info coverage.info coverage.dat
-	sed -i 's/\r$$//' coverage.info
+	sed -i -e 's/\r$$//' -e '/^SF:/s#\\#/#g' coverage.info
 	genhtml --quiet coverage.info --output-directory cov_html
+endif
 	@echo "HTML report: cov_html/index.html  (open with: make covopen)"
 
 covopen:
+ifneq ($(OVF),)
+	@python3 "$(OVF)/ovf_cov.py" open cov_html
+else
 	cmd //c start "" "$$(cygpath -w cov_html/index.html)"
+endif
 
 waves:
 	"$(SURFER)" $(WAVEFILE)
@@ -162,4 +185,4 @@ synth:
 # Deletes only files and folders this Makefile creates; your sources are not touched.
 clean:
 	rm -rf obj_dir logs cov cov_annot cov_covergroup cov_html coverage.dat coverage_all.dat coverage.info \
-	  cov_report.txt synth.log waves_*.vcd waves_*.fst
+	  cov_report.txt cov_details.txt synth.log waves_*.vcd waves_*.fst

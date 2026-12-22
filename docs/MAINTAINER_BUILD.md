@@ -32,11 +32,26 @@ rename gives back the original file's SHA-256.
 ```
 oss_flow_bundle\
   usr\  ucrt64\  etc\  tmp\  var\tmp\   copy of the MSYS2 folders, trimmed (see below)
-  opt\uvm\  opt\surfer\  opt\graphviz\  opt\gvim\  opt\sv2v\
+  opt\uvm\  opt\uvm_fast\  opt\ovf_cov\  opt\surfer\  opt\graphviz\  opt\gvim\  opt\sv2v\
   launcher\oss_flow.py   OSS_Flow.cmd   Verification_Terminal.cmd
   templates\  examples\  docs\  licenses\  VERSIONS.txt
 ```
+`opt\ovf_cov\` is a copy of the repository's `ovf_cov\` folder (coverage report page). Without it the
+Makefiles use the plain Verilator reports.
+
+`opt\uvm_fast\` is a copy of the repository's `uvm_fast\` folder (quick UVM build). Without it the UVM Makefile and
+`uvmrun` use the plain Verilator build. Its folder `shared\` (about 75 MB) holds the ready-compiled UVM library, so trainees do
+not have to compile it. Make it in the terminal of the finished bundle, and again whenever `uvm_fast`, UVM, Verilator
+or GCC changes (5 to 15 minutes):
+```bash
+UVM_FAST_CACHE=/tmp/uvm_prepare python3 /opt/uvm_fast/uvmfast.py --prepare --export "$(cygpath -m /opt/uvm_fast/shared)"
+```
+Check: the first `make build` in a copy of `examples/uvm_project` must not print `compiling the UVM library`.
+
 The bundle also contains:
+- `usr\bin`: copy everything in `tools\` there (`vrun`, `svrun`, `uvmrun`, `flow`, `flow_tool.py`, `test_flow_tool.py`).
+  After every change of these files run all their tests in the Verification Terminal (about 5 minutes):
+  `UVM=1 python3 /usr/bin/test_flow_tool.py`. The Ubuntu repository has the same files in `flow_tools/`; keep them identical.
 - `usr\bin\vi`, a script: `exec /usr/bin/vim "$@"`
 - `usr\bin\gvim`, a script: `exec /opt/gvim/vim/vim92/gvim.exe "$@"`. gvim's own folder is not on PATH,
   because it contains its own `tee.exe`/`diff.exe`.

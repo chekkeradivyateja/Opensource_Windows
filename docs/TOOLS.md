@@ -23,6 +23,12 @@ All versions are pinned. None is "latest". The licence column was read from the 
 | gvim | 9.2.1398 | window editor | Vim licence | github.com/vim/vim-win32-installer `gvim_9.2.1398_x64.zip`, SHA-256 `0161b9deb47f10c788e9965e1b2ca96604a2b0aed9e68b99c562ba806d8f3566` (= GitHub digest) |
 | bash + MSYS2 runtime | 5.3.20 / 3.6.12 | the terminal and Unix tools (`cp`, `grep`, `sed`, ...) | GPL-3.0-or-later | MSYS2 `bash`, `msys2-runtime` |
 
+## Quick UVM build (`uvm_fast/`)
+
+This repository's own Python script `uvm_fast/uvmfast.py` (MIT), with eight modified or added UVM files (Apache-2.0). It is copied to
+`opt\uvm_fast\` in the bundle, together with the ready-compiled UVM library (`opt\uvm_fast\shared\`). How it works, what was
+measured and its limits: [uvm_fast/README.md](../uvm_fast/README.md).
+
 ## UVM patch (Windows and Verilator)
 
 In `src/base/uvm_component.svh`:

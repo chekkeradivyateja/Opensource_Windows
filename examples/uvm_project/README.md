@@ -6,10 +6,9 @@ Makefile from `makefile_templates/uvm/` (`sim/`). Tests: `alu_smoke_test`, `alu_
 
     cd sim
     make help
-    make build                         # first time about 3 minutes, about 3 GB RAM
-    make regress                       # REGRESSION PASSED
-    make cov                           # coverage summary (covergroup 100%)
-    make run TEST=alu_random_test WAVES=1 VERBOSITY=UVM_LOW
+    make regress                       # stage 1: compile + run all tests, REGRESSION PASSED
+    make run TEST=alu_random_test WAVES=1 VERBOSITY=UVM_LOW    # stage 2: build with waveforms
     make waves TEST=alu_random_test    # Surfer
+    make cov                           # stage 3: build with coverage, run all tests (covergroup 100%)
 
 Explained step by step in `docs/USER_GUIDE.md` (section 8, 10).

@@ -1,0 +1,444 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Coverage report</title>
+<script>
+{ let t = ""; try { t = localStorage.getItem("ovf-theme") || ""; } catch (e) { /* storage is blocked */ }
+  document.documentElement.dataset.theme = t || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light"); }
+</script>
+<style>
+:root { color-scheme: light; --bg:#f6f6f5; --panel:#ffffff; --line:#e0e0de; --text:#191919; --soft:#5f5f5f;
+  --accent:#1b64be; --pick:#e6f0fc; --good:#0aac23; --goodtext:#006c10; --goodbg:#e9f7eb; --warn:#fbb315; --warntext:#7a5200;
+  --warnbg:#fff6de; --bad:#dc3c3d; --badtext:#b02021; --badbg:#fdecec; --track:#e7e7e5; }
+:root[data-theme="dark"] { color-scheme: dark; --bg:#121212; --panel:#191919; --line:#333; --text:#efefef;
+  --soft:#a6a6a6; --accent:#84b9f3; --pick:#1d2e42; --goodtext:#5bd16c; --goodbg:#14291a; --warntext:#fbc95c; --warnbg:#2e2614;
+  --badtext:#f58a8a; --badbg:#351b1b; --track:#333; }
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body { background: var(--bg); color: var(--text); font: 14px/1.45 "Segoe UI", Ubuntu, system-ui, sans-serif; display: flex; flex-direction: column; }
+code, .mono, pre { font-family: "Cascadia Mono", "Ubuntu Mono", Consolas, monospace; font-size: 13px; }
+a { color: var(--accent); text-decoration: none; } a:hover { text-decoration: underline; }
+header { background: var(--panel); border-bottom: 1px solid var(--line); padding: 10px 16px 0; }
+header .top { display: flex; flex-wrap: wrap; gap: 4px 16px; align-items: baseline; }
+h1 { font-size: 17px; margin: 0; } h2 { font-size: 18px; margin: 0 0 4px; overflow-wrap: anywhere; } h3 { font-size: 14px; margin: 22px 0 6px; }
+.soft { color: var(--soft); }
+nav { display: flex; gap: 4px; margin-top: 8px; overflow-x: auto; }
+nav a { padding: 7px 12px; color: var(--text); border-bottom: 3px solid transparent; white-space: nowrap; }
+nav a.on { border-color: var(--accent); color: var(--accent); font-weight: 600; } nav a:hover { text-decoration: none; background: var(--pick); }
+#tools { display: flex; flex-wrap: wrap; gap: 8px 18px; align-items: center; padding: 8px 16px; background: var(--panel); border-bottom: 1px solid var(--line); }
+#tools input[type=search] { width: 260px; max-width: 100%; padding: 5px 8px; border: 1px solid var(--line); border-radius: 5px; background: var(--bg); color: var(--text); font: inherit; }
+#tools label { display: inline-flex; gap: 6px; align-items: center; cursor: pointer; }
+#body { flex: 1; display: flex; min-height: 0; }
+#tree { width: 330px; min-width: 180px; max-width: 60%; resize: horizontal; overflow: auto; border-right: 1px solid var(--line); background: var(--panel); padding: 8px 0; }
+#tree:empty { display: none; }
+#main { flex: 1; min-width: 0; overflow: auto; padding: 16px 20px 60px; }
+.node { display: flex; align-items: center; gap: 6px; padding: 3px 10px 3px 0; color: var(--text); }
+.node:hover { background: var(--bg); text-decoration: none; } .node.on { background: var(--pick); font-weight: 600; }
+.node .nm { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.node .pc { font-variant-numeric: tabular-nums; font-size: 12px; }
+.twist { width: 20px; border: 0; background: none; color: var(--soft); cursor: pointer; font-size: 11px; padding: 2px; }
+.tag { font-size: 11px; color: var(--soft); border: 1px solid var(--line); border-radius: 3px; padding: 0 4px; font-weight: 400; }
+.sect { padding: 10px 12px 3px; font-size: 11px; text-transform: uppercase; letter-spacing: .05em; color: var(--soft); }
+table { border-collapse: collapse; background: var(--panel); border: 1px solid var(--line); margin: 6px 0; }
+.wide { overflow-x: auto; }
+th, td { text-align: left; padding: 5px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { font-weight: 600; font-size: 12px; color: var(--soft); background: var(--bg); position: sticky; top: 0; }
+th[data-s] { cursor: pointer; } th[data-s]:hover { color: var(--text); }
+td.n, th.n { text-align: right; font-variant-numeric: tabular-nums; } td.c, th.c { text-align: center; }
+.st { display: inline-block; min-width: 62px; text-align: center; border-radius: 4px; padding: 0 7px; font-size: 12px; font-weight: 600; }
+.HIT, .PASS { background: var(--goodbg); color: var(--goodtext); } .MISS, .FAIL, .ILLEGAL { background: var(--badbg); color: var(--badtext); }
+.PART, .NOT { background: var(--warnbg); color: var(--warntext); } .NONE { background: var(--track); color: var(--soft); }
+.meter { display: inline-block; width: 110px; height: 8px; border-radius: 4px; background: var(--track); vertical-align: middle; overflow: hidden; }
+.meter i { display: block; height: 100%; border-radius: 4px; }
+.score { display: flex; gap: 10px; align-items: center; white-space: nowrap; } .score b { font-variant-numeric: tabular-nums; min-width: 52px; text-align: right; }
+.crumb { margin-bottom: 8px; font-size: 13px; overflow-wrap: anywhere; } .crumb span { color: var(--soft); margin: 0 5px; }
+.cards { display: flex; flex-wrap: wrap; gap: 12px; margin: 12px 0; }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 12px 16px; min-width: 190px; color: var(--text); }
+a.card:hover { border-color: var(--accent); text-decoration: none; } .card .big { font-size: 26px; font-weight: 600; } .card .meter { width: 100%; }
+.banner { display: flex; gap: 10px; align-items: baseline; padding: 10px 14px; border-radius: 8px; margin: 10px 0; max-width: 1180px; font-weight: 600; }
+.cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 460px), 1fr)); gap: 0 28px; max-width: 1180px; align-items: start; }
+.cols section { min-width: 0; } .cols section table { width: 100%; }
+.todo { list-style: none; margin: 6px 0; padding: 0; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); max-width: 1180px; }
+.todo li { display: flex; gap: 12px; align-items: baseline; padding: 8px 12px; border-bottom: 1px solid var(--line); } .todo li:last-child { border: 0; }
+.todo .st { flex: none; min-width: 108px; } .todo div { min-width: 0; overflow-wrap: anywhere; }
+.plain { border: 1px solid var(--line); border-radius: 5px; background: var(--panel); color: var(--text); cursor: pointer; font: inherit; font-size: 12px; padding: 3px 9px; }
+.plain:hover { border-color: var(--accent); } header .plain { margin-left: auto; }
+.treebar { display: flex; gap: 6px; padding: 2px 12px 8px; }
+.jump { position: sticky; top: -16px; z-index: 2; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; background: var(--bg); padding: 8px 0; }
+.note { background: var(--panel); border-left: 3px solid var(--accent); padding: 8px 12px; margin: 10px 0; max-width: 900px; }
+.src { border: 1px solid var(--line); background: var(--panel); overflow-x: auto; } .src table { border: 0; margin: 0; min-width: 100%; }
+.src td { padding: 0 10px; border: 0; white-space: pre; } .src td:last-child { white-space: normal; min-width: 320px; } .src .ln { color: var(--soft); text-align: right; user-select: none; }
+.src tr.MISS { background: var(--badbg); color: inherit; } .src tr.PART { background: var(--warnbg); color: inherit; } .src tr.HIT { background: none; color: inherit; }
+.src tr.HIT .ct { color: var(--goodtext); } .src tr.MISS .ct { color: var(--badtext); font-weight: 600; } .src tr.PART .ct { color: var(--warntext); font-weight: 600; }
+.src tr.here td { outline: 2px solid var(--accent); outline-offset: -2px; }
+.subtabs { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0; }
+.subtabs a { border: 1px solid var(--line); border-radius: 6px; padding: 5px 10px; background: var(--panel); color: var(--text); }
+.subtabs a.on { border-color: var(--accent); background: var(--pick); }
+.more { margin: 8px 0; padding: 6px 12px; border: 1px solid var(--line); border-radius: 5px; background: var(--panel); color: var(--text); cursor: pointer; font: inherit; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+@media (max-width: 720px) { #body { flex-direction: column; } #tree { width: 100%; max-width: 100%; max-height: 38%; resize: vertical; border-right: 0; border-bottom: 1px solid var(--line); } #main { padding: 12px; } }
+@media print { #tree, #tools, nav { display: none; } html, body, #body, #main { height: auto; overflow: visible; display: block; } }
+</style>
+</head>
+<body>
+<header>
+  <div class="top"><h1 id="title"></h1><span class="soft" id="made"></span><button class="plain" id="theme" type="button"></button></div>
+  <nav id="tabs"></nav>
+</header>
+<div id="tools">
+  <input type="search" id="find" placeholder="Search names, bins, files (press /)" aria-label="Search">
+  <label id="missedlabel"><input type="checkbox" id="missed"> Show only what is missed</label>
+  <label id="tblabel"><input type="checkbox" id="tb"> Include testbench code</label>
+</div>
+<div id="body"><div id="tree"></div><main id="main" tabindex="-1"></main></div>
+<script type="application/json" id="data">@@DATA@@</script>
+<script>
+"use strict";
+const D = JSON.parse(document.getElementById("data").textContent);
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const LABEL = {line:"Line", branch:"Branch", expr:"Condition", toggle:"Toggle", fsm_state:"FSM state", fsm_arc:"FSM transition"};
+const pct = (h, t) => t ? (h < t ? Math.min(100 * h / t, 99.9) : 100) : null;
+const fmt = p => p === null || p === undefined ? "–" : (p < 100 ? Math.min(p, 99.9) : 100).toFixed(1) + "%";
+const level = p => p === null ? "NONE" : p >= 100 ? "HIT" : p >= 50 ? "PART" : "MISS";
+const fill = p => p >= 100 ? "var(--good)" : p >= 50 ? "var(--warn)" : "var(--bad)";
+const meter = p => `<span class="meter" aria-hidden="true"><i style="width:${p || 0}%;background:${fill(p || 0)}"></i></span>`;
+const score = (p, extra) => `<span class="score">${meter(p)}<b>${fmt(p)}</b>${extra ? `<span class="soft">${extra}</span>` : ""}</span>`;
+const st = (cls, text) => `<span class="st ${cls}">${text || cls}</span>`;
+const hm = n => n ? st("HIT") : st("MISS");
+const num = n => n.toLocaleString("en-US");
+const fname = f => D.files[f].name.replace(/^(\.\.\/)+/, "");
+const at = r => `<a class="mono" href="#src/${r.file}/${r.line}">${esc(fname(r.file))}:${r.line}</a>`;
+const srcText = r => { const s = D.files[r.file].src; return s && s[r.line - 1] ? s[r.line - 1].trim() : ""; };
+const testsOf = r => D.tests.length < 2 ? "" : (r.tests || []).slice(0, 5).map(t => `<a href="#tests/${t[0]}" title="${num(t[1])} hits">${esc(D.tests[t[0]].name)}</a>`).join(", ") +
+  ((r.tests || []).length > 5 ? ` <span class="soft" title="${esc(r.tests.slice(5).map(t => D.tests[t[0]].name).join(", "))}">+${r.tests.length - 5} more</span>` : "");
+const testHead = () => D.tests.length < 2 ? "" : "<th>Hit by test</th>";
+const testCell = r => D.tests.length < 2 ? "" : `<td>${testsOf(r) || '<span class="soft">none</span>'}</td>`;
+const crumb = list => `<div class="crumb">${list.map(([t, h]) => h ? `<a href="${h}">${esc(t)}</a>` : esc(t)).join("<span>›</span>")}</div>`;
+const opened = new Set();
+let onlyMissed = false, withTb = false, query = "", limit = 500;
+
+const visibleScopes = () => D.scopes.map((s, i) => [s, i]).filter(([s]) => withTb || s.kind === "design");
+const scopeTotal = s => Object.values(s.score).reduce((a, v) => [a[0] + v[0], a[1] + v[1]], [0, 0]);
+const average = list => { const v = list.filter(p => p !== null); return v.length ? v.reduce((a, b) => a + b, 0) / v.length : null; };
+const scopeScore = s => average(Object.values(s.score).map(v => pct(...v)));
+const match = (...t) => !query || t.some(x => String(x).toLowerCase().includes(query));
+
+function table(heads, rows, empty) {
+  if (!rows.length) return `<p class="soft">${empty || "Nothing to show."}</p>`;
+  const more = rows.length > limit ? `<button class="more" data-more="1">Show all ${num(rows.length)} rows</button>` : "";
+  return `<div class="wide"><table><thead><tr>${heads}</tr></thead><tbody>${rows.slice(0, limit).join("")}</tbody></table></div>${more}`;
+}
+
+/* ---------- summary ---------- */
+function pageSummary() {
+  const S = D.summary, f = S.functional, cards = [];
+  const card = (href, name, p, extra) => cards.push(`<a class="card" href="${href}"><div>${name}</div><div class="big">${fmt(p)}</div>${meter(p)}<div class="soft">${extra}</div></a>`);
+  const code = Object.values(S.design).map(v => pct(...v));
+  if (f.total) card("#fn", "Functional coverage", f.pct, `${num(f.hit)} of ${num(f.total)} bins hit`);
+  if (code.length) card("#code", "Design code coverage", average(code), "average of the types below");
+  if (D.asserts.length) { const a = S.asserts, n = D.asserts.length; cards.push(`<a class="card" href="#as"><div>Assertions</div><div class="big">${a.PASS} of ${n} pass</div>${meter(pct(a.PASS, n))}<div class="soft">${a.FAIL} fail, ${n - a.PASS - a.FAIL} not triggered or not finished</div></a>`); }
+  if (S.covers[1]) card("#as", "Cover properties", pct(...S.covers), `${S.covers[0]} of ${S.covers[1]} hit`);
+  const codeTable = part => Object.keys(S[part]).length ? table("<th>Type</th><th>Coverage</th><th class=n>Hit</th><th class=n>Missed</th><th class=n>Total</th>",
+    Object.entries(S[part]).map(([k, [h, t]]) => `<tr><td><a href="#type/${part}/${k}">${LABEL[k]}</a></td><td>${score(pct(h, t))}</td><td class=n>${num(h)}</td><td class=n>${num(t - h)}</td><td class=n>${num(t)}</td></tr>`)) : `<p class="soft">No code in this group.</p>`;
+  const groups = table("<th>Covergroup</th><th>Coverage</th><th class=n>Hit bins</th><th class=n>Missed bins</th>",
+    D.groups.map((g, i) => `<tr><td><a href="#fn/${i}">${esc(g.name)}</a></td><td>${score(g.pct)}</td><td class=n>${g.hit}</td><td class=n>${g.total - g.hit}</td></tr>`), "No covergroups in this run.");
+  return `<h2>Summary</h2>${banner()}${D.warnings.filter(t => !t.startsWith("Failed tests")).map(t => `<div class="note">${esc(t)}</div>`).join("")}<div class="cards">${cards.join("")}</div>${todo()}
+    <div class="cols"><section><h3>Covergroups</h3>${groups}</section><section><h3>Tests in this report</h3>${testTable()}</section>
+    <section><h3>Design code</h3>${codeTable("design")}</section><section><h3>Testbench code</h3>${codeTable("testbench")}</section></div>
+    <p><a href="#help">How are these numbers calculated?</a></p>`;
+}
+function banner() {
+  const bad = D.tests.filter(t => t.result === "FAIL").length, nolog = D.tests.filter(t => !t.result).length, fails = D.asserts.filter(a => a.fail).length;
+  const text = [bad ? `${bad} of ${D.tests.length} test${D.tests.length === 1 ? "" : "s"} failed` : "", fails ? `${fails} assertion${fails === 1 ? "" : "s"} failed` : ""].filter(Boolean).join(", ");
+  if (text) return `<div class="banner FAIL">✗ ${text}. Fix this first: coverage of a failing run does not prove that the design works.</div>`;
+  if (nolog) return "";
+  return `<div class="banner PASS">✓ ${D.tests.length === 1 ? "The test" : `All ${D.tests.length} tests`} passed${D.asserts.length ? ", and no assertion failed" : ""}.</div>`;
+}
+function todo() {   /* the most useful next steps, each with a link */
+  const out = [], add = (cls, tag, text) => out.push(`<li>${st(cls, tag)}<div>${text}</div></li>`), MAX = 5;
+  const some = (list, cls, tag, text, href) => { list.slice(0, MAX).forEach(x => add(cls, tag, text(x))); if (list.length > MAX) add(cls, tag, `<a href="${href}">${num(list.length - MAX)} more</a>`); };
+  some(D.tests.map((t, i) => [t, i]).filter(([t]) => t.result === "FAIL"), "FAIL", "Test failed", ([t, i]) => `<a href="#tests/${i}">${esc(t.name)}</a>: read its log, then look at its waveform`, "#tests");
+  const asserts = D.asserts.map((a, i) => [a, i]);
+  some(asserts.filter(([a]) => a.fail), "FAIL", "Assertion failed", ([a, i]) => `<a href="#as/${i}">${esc(a.name)}</a> failed ${num(a.fail)} time${a.fail === 1 ? "" : "s"}${a.first ? `, first at ${esc(a.first.time)} in test ${esc(a.first.test)}` : ""}`, "#as");
+  some(asserts.filter(([a]) => a.status === "NOT TRIGGERED"), "NOT", "Not triggered", ([a, i]) => `<a href="#as/${i}">${esc(a.name)}</a> never checked anything: add a test that creates its condition`, "#as");
+  const points = []; D.groups.forEach((g, gi) => g.points.forEach((p, pi) => { if (p.weight && p.hit < p.total) points.push([g, p, gi, pi]); }));
+  points.sort((x, y) => x[1].hit / x[1].total - y[1].hit / y[1].total);
+  some(points, "NOT", "Missed bins", ([g, p, gi, pi]) => { const miss = p.bins.filter(b => !b.type && !b.hit), n = miss.length;
+    return `<a href="#fn/${gi}/${pi}">${esc(p.name)}</a> <span class="soft">in ${esc(g.name)}</span>: ${num(n)} of ${num(p.total)} bins missed (<code>${esc(miss.slice(0, 3).map(b => b.name).join(", "))}</code>${n > 3 ? ", …" : ""})`; }, "#fn");
+  const dead = []; D.scopes.forEach((s, i) => { if (s.kind === "design") { const n = s.line.filter(r => !r.count).length; if (n) dead.push([s, i, n]); } });
+  dead.sort((x, y) => y[2] - x[2]);
+  some(dead, "NOT", "Code never ran", ([s, i, n]) => { const r = s.line.find(x => !x.count); return `<a href="#code/${i}/line">${esc(s.name)}</a>: ${num(n)} block${n === 1 ? "" : "s"} of lines, first at ${at(r)}`; }, "#code");
+  return out.length ? `<h3>What to look at next</h3><ul class="todo">${out.join("")}</ul>` : "";
+}
+const testTable = () => table("<th>Test</th><th>Result</th><th class=n>Items reached</th><th class=n>Reached only by this test</th>",
+  D.tests.map((t, i) => `<tr><td><a href="#tests/${i}">${esc(t.name)}</a></td><td>${t.result ? st(t.result) : '<span class="soft">no log</span>'}</td><td class=n>${num(t.reached)}</td><td class=n>${num(t.unique)}</td></tr>`));
+
+/* ---------- functional ---------- */
+const pointDone = p => p.hit === p.total;
+function pageFunctional(gi, pi) {
+  if (!D.groups.length) return `<h2>Functional coverage</h2><p>No covergroups were found in the coverage files.</p>`;
+  if (gi === undefined) {
+    const rows = [];
+    D.groups.forEach((g, i) => { if (onlyMissed && g.hit === g.total) return;
+      rows.push(`<tr><td><a href="#fn/${i}">${esc(g.name)}</a></td><td>${score(g.pct)}</td><td class=n>${g.points.length}</td><td class=n>${g.hit}</td><td class=n>${g.total - g.hit}</td><td>${at(g)}</td></tr>`); });
+    return `<h2>Functional coverage</h2><p>${score(D.summary.functional.pct, `${D.summary.functional.hit} of ${D.summary.functional.total} bins`)}</p>` +
+      table("<th>Covergroup</th><th>Coverage</th><th class=n>Coverpoints</th><th class=n>Hit bins</th><th class=n>Missed bins</th><th>Source</th>", rows, "Every bin is covered.") + missedBins();
+  }
+  const g = D.groups[gi]; if (!g) return notFound();
+  if (pi === undefined) {
+    const used = g.points.filter(p => p.total && p.weight);
+    const weighted = used.some(p => p.weight !== 1);
+    const sum = used.map(p => (weighted ? p.weight + " × " : "") + fmt(pct(p.hit, p.total)).replace("%", "")).join(" + ");
+    const rows = []; g.points.forEach((p, i) => { if (onlyMissed && pointDone(p)) return;
+      rows.push(`<tr><td><a href="#fn/${gi}/${i}">${esc(p.name)}</a> ${p.cross ? '<span class="tag">cross</span>' : ""}</td><td><code>${esc(p.expr)}</code></td><td>${score(pct(p.hit, p.total))}</td><td class=n>${p.hit}</td><td class=n>${p.total - p.hit}</td>${weighted ? `<td class=n>${p.weight}</td>` : ""}</tr>`); });
+    return crumb([["Functional coverage", "#fn"], [g.name]]) + `<h2>Covergroup ${esc(g.name)}</h2><p>${score(g.pct, `${g.hit} of ${g.total} bins`)}</p><p>Source: ${at(g)}</p>` +
+      table(`<th>Coverpoint / cross</th><th>Samples</th><th>Coverage</th><th class=n>Hit bins</th><th class=n>Missed bins</th>${weighted ? "<th class=n>Weight</th>" : ""}`, rows, "Every coverpoint is covered.") +
+      (used.length > 1 && used.length < 9 ? `<div class="note">Covergroup coverage is the average of its coverpoints and crosses: (${sum}) / ${used.reduce((a, p) => a + p.weight, 0)} = <b>${fmt(g.pct)}</b>. It is not hit bins / all bins (${fmt(pct(g.hit, g.total))}).</div>` : "") +
+      g.points.map((p, i) => onlyMissed && pointDone(p) ? "" : `<h3><a href="#fn/${gi}/${i}">${esc(p.name)}</a> ${fmt(pct(p.hit, p.total))}</h3>${binTable(p, 60, `#fn/${gi}/${i}`)}`).join("");
+  }
+  const p = g.points[pi]; if (!p) return notFound();
+  const crossed = g.points.map((x, i) => [x, i]).filter(([x]) => x.members.includes(pi));
+  const links = (list) => list.map(([x, i]) => `<a href="#fn/${gi}/${i}">${esc(x.name)}</a> (${fmt(pct(x.hit, x.total))})`).join(", ");
+  return crumb([["Functional coverage", "#fn"], [g.name, "#fn/" + gi], [p.name]]) +
+    `<h2>${p.cross ? "Cross" : "Coverpoint"} ${esc(p.name)}</h2><p>${score(pct(p.hit, p.total), `${p.hit} of ${p.total} bins hit, ${p.total - p.hit} missed`)}</p>
+     <p>${p.cross ? "Crosses" : "Samples"} <code>${esc(p.expr)}</code> · Source: ${at({file: g.file, line: p.line})} · Covergroup: <a href="#fn/${gi}">${esc(g.name)}</a>${p.weight !== 1 ? ` · Weight ${p.weight}` : ""}</p>` +
+    (p.members.length ? `<p>Coverpoints in this cross: ${links(p.members.map(i => [g.points[i], i]))}</p>` : "") +
+    (crossed.length ? `<p>Used in crosses: ${links(crossed)}</p>` : "") + matrix(g, p) + `<h3>Bins</h3>` + binTable(p);
+}
+function binTable(p, max, link) {
+  const need = p.bins.some(b => b.need > 1), def = p.bins.some(b => b.def);
+  let bins = p.bins.filter(b => match(b.name, b.def, p.name) && !(onlyMissed && (b.type ? !(b.type === "illegal" && b.count) : b.hit)));
+  if (!bins.length && query) bins = p.bins.filter(b => !(onlyMissed && (b.type || b.hit)));
+  const all = bins.length; if (max && all > max) bins = bins.slice(0, max);
+  const rows = bins.map(b => { const s = b.type ? (b.type === "illegal" && b.count ? st("ILLEGAL") : st("NONE", b.type)) : hm(b.hit);
+    return `<tr><td class=mono>${esc(b.name)}</td>${def ? `<td><code>${esc(b.def)}</code></td>` : ""}<td>${s}</td><td class=n>${num(b.count)}</td>${need ? `<td class=n>${b.type ? "" : b.need}</td>` : ""}${testCell(b)}</tr>`; });
+  return table(`<th data-s=0>Bin</th>${def ? "<th>Values</th>" : ""}<th data-s=1>Status</th><th class=n data-s=n>Hits</th>${need ? "<th class=n>Needed</th>" : ""}${testHead()}`, rows, "No bins to show here.") +
+    (max && all > max ? `<p><a href="${link}">Show all ${num(all)} bins</a></p>` : "");
+}
+function matrix(g, p) {   /* two-way cross as a grid: rows x columns */
+  if (!p.cross || !p.bins.length || p.bins.some(b => b.parts.length !== 2)) return "";
+  const rows = [...new Set(p.bins.map(b => b.parts[0]))], cols = [...new Set(p.bins.map(b => b.parts[1]))];
+  if (rows.length > 64 || cols.length > 24) return "";
+  const cell = new Map(p.bins.map(b => [b.parts.join("\n"), b])), name = i => p.members[i] !== undefined ? g.points[p.members[i]].name : "";
+  return `<h3>Grid: ${esc(name(0))} (rows) × ${esc(name(1))} (columns)</h3><div class="wide"><table><thead><tr><th></th>${cols.map(c => `<th class="c mono">${esc(c)}</th>`).join("")}</tr></thead><tbody>` +
+    rows.map(r => `<tr><th class="mono">${esc(r)}</th>${cols.map(c => { const b = cell.get(r + "\n" + c);
+      return b ? `<td class=c>${b.type ? st("NONE", b.type) : st(b.hit ? "HIT" : "MISS", (b.hit ? "✓ " : "✗ ") + num(b.count))}</td>` : "<td class='c soft'>–</td>"; }).join("")}</tr>`).join("") + "</tbody></table></div>";
+}
+function missedBins() {
+  const rows = []; D.groups.forEach((g, gi) => g.points.forEach((p, pi) => p.bins.forEach(b => { if (!b.type && !b.hit && match(g.name, p.name, b.name, b.def))
+    rows.push(`<tr><td><a href="#fn/${gi}">${esc(g.name)}</a></td><td><a href="#fn/${gi}/${pi}">${esc(p.name)}</a></td><td class=mono>${esc(b.name)}</td><td><code>${esc(b.def)}</code></td><td class=n>${b.count} of ${b.need}</td></tr>`); })));
+  return `<h3>All missed bins (${num(rows.length)})</h3>` + table("<th>Covergroup</th><th>Coverpoint / cross</th><th>Bin</th><th>Values</th><th class=n>Hits</th>", rows, query ? "No missed bin matches the search." : "No missed bins.");
+}
+
+/* ---------- code ---------- */
+const typeRows = {
+  line: s => [`<th>Source lines</th><th>Code</th><th>Status</th><th class=n>Hits</th>${testHead()}`, s.line, r => `<tr><td>${at(r)}${r.lines.length > 1 ? ` <span class="soft">(${r.lines.length} lines)</span>` : ""}</td><td><code>${esc(srcText(r))}</code></td><td>${hm(r.count)}</td><td class=n>${num(r.count)}</td>${testCell(r)}</tr>`],
+  branch: s => [`<th>Source</th><th>Branch</th><th>Code</th><th>Status</th><th class=n>Hits</th>${testHead()}`, s.branch, r => `<tr><td>${at(r)}</td><td>${esc(branchName(r))}</td><td><code>${esc(srcText(r))}</code></td><td>${hm(r.count)}</td><td class=n>${num(r.count)}</td>${testCell(r)}</tr>`],
+};
+const branchName = r => ({if: "if: condition true", else: r.body ? "else" : "else: condition false", cond_then: "? : first value", cond_else: "? : second value"}[r.what] || r.what);
+const header = (s, i, extra) => crumb([["Code coverage", "#code"], [s.name, "#code/" + i], ...(extra ? [[extra]] : [])]);
+function pageCode(i, type) {
+  if (i === undefined) {
+    const list = visibleScopes().filter(([s]) => { const [h, t] = scopeTotal(s); return !(onlyMissed && h === t) && match(s.name, s.module); });
+    const kinds = Object.keys(LABEL).filter(k => list.some(([s]) => s.score[k]));
+    return `<h2>Code coverage</h2><p class="soft">Click a module or class for its lines, branches, conditions and signals.</p>` + table(`<th>Instance or class</th><th>Module</th><th class=n>Average</th>${kinds.map(k => `<th class=n>${LABEL[k]}</th>`).join("")}`,
+      list.map(([s, n]) => `<tr><td><a href="#code/${n}">${esc(s.name)}</a> ${s.kind === "testbench" ? '<span class="tag">testbench</span>' : ""}</td><td>${esc(s.module)}</td><td class=n>${st(level(scopeScore(s)), fmt(scopeScore(s)))}</td>${kinds.map(k => `<td class=n>${s.score[k] ? `<a href="#code/${n}/${k}">${fmt(pct(...s.score[k]))}</a>` : '<span class="soft">–</span>'}</td>`).join("")}</tr>`),
+      D.scopes.length ? "Nothing matches. Testbench code is hidden unless you tick 'Include testbench code'." : "No code coverage in these files.");
+  }
+  const s = D.scopes[i]; if (!s) return notFound();
+  const kinds = Object.keys(s.score); type = type && s.score[type] ? type : kinds[0];
+  const files = [...new Set([...s.line, ...s.branch, ...s.expr, ...s.toggle].map(r => r.file))];
+  return header(s, i, LABEL[type]) + `<h2>${esc(s.name)}</h2><p class="soft">${esc(s.module)} · ${s.kind} · source: ${files.map(f => `<a href="#src/${f}">${esc(fname(f))}</a>`).join(", ")}</p>
+    <div class="subtabs">${kinds.map(k => `<a class="${k === type ? "on" : ""}" href="#code/${i}/${k}">${LABEL[k]} <b>${fmt(pct(...s.score[k]))}</b> <span class="soft">${s.score[k][0]}/${s.score[k][1]}</span></a>`).join("")}</div>` + typeBody(s, type);
+}
+function typeBody(s, type) {
+  if (type === "line" || type === "branch") {
+    const [heads, rows, show] = typeRows[type](s);
+    return table(heads, rows.filter(r => !(onlyMissed && r.count) && match(srcText(r), fname(r.file))).map(show), "Nothing missed here.");
+  }
+  if (type === "expr") return s.expr.filter(e => !(onlyMissed && e.hit === e.total) && match(e.src, fname(e.file))).map(conditionBlock).join("") || `<p class="soft">Nothing missed here.</p>`;
+  if (type === "toggle") return toggleTable(s);
+  return s.fsm.map(fsmBlock).join("");
+}
+function conditionBlock(e) {
+  const terms = [...new Set(e.rows.flatMap(r => r.terms.map(t => t[0])))];
+  const rows = e.rows.filter(r => !(onlyMissed && r.count)).map(r => { const v = new Map(r.terms);
+    return `<tr>${terms.map(t => `<td class="c mono">${v.has(t) ? esc(v.get(t)) : '<span class="soft">any</span>'}</td>`).join("")}<td class="c mono"><b>${esc(r.result)}</b></td><td>${hm(r.count)}</td><td class=n>${num(r.count)}</td>${testCell(r)}</tr>`; });
+  return `<h3>${at(e)} &nbsp; ${fmt(pct(e.hit, e.total))} <span class="soft">(${e.hit} of ${e.total} rows)</span></h3><code>${esc(e.src)}</code>${e.idle ? `<p>${st("MISS", "Never executed")} This line never ran. Verilator counts the input values anyway, so the hits below do not mean the condition was used.</p>` : ""}` +
+    table(`${terms.map(t => `<th class="c mono">${esc(t)}</th>`).join("")}<th class=c>Result</th><th>Status</th><th class=n>Hits</th>${testHead()}`, rows);
+}
+function toggleTable(s) {
+  const cell = n => n === null ? "<td></td>" : `<td>${st(n ? "HIT" : "MISS", (n ? "✓ " : "✗ ") + num(n))}</td>`, rows = [];
+  for (const t of s.toggle) { if ((onlyMissed && t.hit === t.total) || !match(t.name)) continue;
+    for (const b of t.bits) { if (onlyMissed && b[1] !== 0 && b[2] !== 0) continue;
+      rows.push(`<tr><td class=mono>${esc(t.name + b[0])}</td>${cell(b[1])}${cell(b[2])}<td>${at(t)}</td></tr>`); } }
+  return table("<th>Signal bit</th><th>0 → 1</th><th>1 → 0</th><th>Declared at</th>", rows, "Nothing missed here.");
+}
+function fsmBlock(f) {
+  const row = (name, r) => `<tr><td class=mono>${name}</td><td>${r.type.startsWith("reset") ? st("NONE", "reset") : hm(r.count)}</td><td class=n>${num(r.count)}</td>${testCell(r)}</tr>`;
+  const keep = r => !(onlyMissed && r.count);
+  return `<h3>${esc(f.name)} &nbsp; ${at(f)}</h3>` + table(`<th>State</th><th>Status</th><th class=n>Hits</th>${testHead()}`, f.states.filter(keep).map(r => row(esc(r.to), r))) +
+    table(`<th>Transition</th><th>Status</th><th class=n>Hits</th>${testHead()}`, f.arcs.filter(keep).map(r => row(esc(r.from) + " → " + esc(r.to), r))) +
+    (f.own ? "" : `<p class="soft">Verilator lists a transition only when its if has an else. Missing transitions are not counted.</p>`);
+}
+function pageType(part, type) {
+  const list = D.scopes.map((s, i) => [s, i]).filter(([s]) => s.kind === part && s.score[type]);
+  return crumb([["Summary", "#sum"], [`${part}: ${LABEL[type] || type}`]]) + `<h2>${LABEL[type] || esc(type)} coverage, ${esc(part)}</h2>` +
+    list.map(([s, i]) => onlyMissed && s.score[type][0] === s.score[type][1] ? "" : `<h3><a href="#code/${i}/${type}">${esc(s.name)}</a> &nbsp; ${fmt(pct(...s.score[type]))}</h3>${typeBody(s, type)}`).join("");
+}
+let lineInfo;
+function buildLines() {   /* file -> line -> {count, missed, notes} */
+  lineInfo = D.files.map(() => new Map());
+  const get = (f, l) => { const m = lineInfo[f]; if (!m.has(l)) m.set(l, {hit: 0, miss: 0, notes: []}); return m.get(l); };
+  D.scopes.forEach((s, i) => {
+    for (const r of s.line) for (const l of r.lines) { const x = get(r.file, l); x.ran = true; if (r.count) x.hit = Math.max(x.hit, r.count); else x.miss++; }
+    for (const r of s.branch) { const x = get(r.file, r.line);
+      if (r.body) for (const l of r.lines) { if (l === r.line) continue; const y = get(r.file, l); if (r.count) y.hit = Math.max(y.hit, r.count); else y.miss++; }
+      if (r.count) x.hit = Math.max(x.hit, r.count); else { x.miss++; x.notes.push(`<a href="#code/${i}/branch">✗ ${esc(branchName(r))}</a>`); } }
+    for (const e of s.expr) { const x = get(e.file, e.line); if (e.hit) x.cond = true; if (e.hit < e.total) x.miss++;
+      x.notes.push(`<a href="#code/${i}/expr">condition ${e.hit}/${e.total}</a>`); }
+    for (const t of s.toggle) if (t.hit < t.total) get(t.file, t.line).notes.push(`<a href="#code/${i}/toggle">${esc(t.name)} toggle ${t.hit}/${t.total}</a>`);
+  });
+  D.groups.forEach((g, gi) => g.points.forEach((p, pi) => get(g.file, p.line).notes.push(`<a href="#fn/${gi}/${pi}">${esc(p.name)} ${fmt(pct(p.hit, p.total))}</a>`)));
+  D.asserts.forEach((a, i) => get(a.file, a.line).notes.push(`<a href="#as/${i}">${a.status}${a.fail ? " " + num(a.fail) + "×" : ""}</a>`));
+  D.covers.forEach(c => get(c.file, c.line).notes.push(`<a href="#as">${c.count ? "✓ " + num(c.count) : "✗ never"}</a>`));
+}
+function pageSource(f, line) {
+  const file = D.files[f]; if (!file) return notFound();
+  if (!lineInfo) buildLines();
+  if (!file.src) return `<h2>${esc(file.name)}</h2><p>The source file was not found when the report was made. Run the report in the folder where the design was compiled.</p>`;
+  const rows = file.src.map((text, i) => { const x = lineInfo[f].get(i + 1), counted = x && (x.hit || x.miss || x.cond);
+    const cls = !counted ? "" : x.miss ? (x.hit || (x.cond && !x.ran) ? "PART" : "MISS") : "HIT";
+    return `<tr id="L${i + 1}" class="${cls}${i + 1 === line ? " here" : ""}"><td class="ln mono">${i + 1}</td><td class="ct mono">${!counted ? "" : cls === "MISS" ? "✗ 0" : (cls === "PART" ? "◐ " : "✓ ") + (x.hit ? num(x.hit) : "")}</td><td class=mono>${esc(text)}</td><td>${x ? [...new Set(x.notes)].join(" · ") : ""}</td></tr>`; });
+  return `<h2>${esc(fname(f))}</h2><div class="jump"><button class="plain" type="button" data-jump="-1">▲ Previous</button><button class="plain" type="button" data-jump="1">▼ Next line not covered</button><span class="soft">${num(rows.filter(r => /class="(MISS|PART)/.test(r)).length)} line(s) not fully covered (keys: p, n)</span> ${st("HIT", "✓ covered")} ${st("PART", "◐ partly")} ${st("MISS", "✗ never run")}</div><div class="src"><table><tbody>${rows.join("")}</tbody></table></div>`;
+}
+
+/* ---------- assertions, tests, help ---------- */
+function pageAssert() {
+  const rows = D.covers.filter(c => !(onlyMissed && c.count) && match(c.name, c.src)).map(c => `<tr><td class=mono>${esc(c.name)}</td><td>${hm(c.count)}</td><td class=n>${num(c.count)}</td><td>${at(c)}</td>${testCell(c)}</tr>`);
+  return assertTable() + `<h3>Cover properties</h3>` + table(`<th>Cover property</th><th>Status</th><th class=n>Hits</th><th>Source</th>${testHead()}`, rows, D.covers.length ? "Nothing to show." : "No cover property in this run.");
+}
+const verdict = a => st(a.status.split(" ")[0], a.status), vague = a => a.unsure ? "≤ " : "";
+function assertTable() {
+  const others = D.uncounted.length ? `<h3>Not counted</h3>` + table("<th>Assertion</th><th>Source</th><th>Reason</th>", D.uncounted.map(u => `<tr><td class=mono>${esc(u.name || "(no name)")}</td><td class=mono>${esc(u.file)}:${u.line}</td><td>${esc(u.why)}</td></tr>`)) : "";
+  if (!D.asserts.length) return `<h2>Assertions</h2><div class="note">${esc(D.no_asserts)}</div>` + others;
+  const keep = D.asserts.map((a, i) => [a, i]).filter(([a]) => !(onlyMissed && a.status === "PASS") && match(a.name, a.scope, a.src, a.status));
+  return `<h2>Assertions</h2><p>${["FAIL", "NOT TRIGGERED", "NOT FINISHED", "PASS"].filter(k => D.summary.asserts[k]).map(k => `${st(k.split(" ")[0], k)} ${D.summary.asserts[k]}`).join(" &nbsp; ")}</p>` +
+    table("<th data-s=0>Status</th><th data-s=1>Assertion</th><th data-s=2>Instance</th><th class=n data-s=n>Triggered</th><th class=n data-s=n>Passed</th><th class=n data-s=n>Failed</th><th>First failure</th><th>Source</th>",
+      keep.map(([a, i]) => `<tr><td>${verdict(a)}</td><td><a class=mono href="#as/${i}">${esc(a.name)}</a></td><td class=mono>${esc(a.scope)}</td><td class=n>${a.trig === null ? "–" : num(a.trig)}</td><td class=n>${vague(a)}${num(a.pass)}</td><td class=n>${num(a.fail)}</td><td>${a.first ? `${esc(a.first.time)}${D.tests.length > 1 ? " in " + esc(a.first.test) : ""}` : ""}</td><td>${at(a)}</td></tr>`), "Nothing to show.") +
+    others;
+}
+function pageOneAssert(i) {
+  const a = D.asserts[i]; if (!a) return notFound();
+  const src = D.files[a.file].src, text = src ? src.slice(a.line - 1, a.line + 5) : [], end = text.findIndex(l => l.includes(";")), by = new Map();
+  for (const [t, n] of a.tests) by.set(t, [n, 0]); for (const [t, n] of a.failed) by.set(t, [(by.get(t) || [0])[0], n]);
+  const meaning = {PASS: "The assertion was triggered and never failed.", FAIL: "The assertion failed at least once.", "NOT TRIGGERED": "The condition of this assertion never happened, so nothing was checked. Add a test that creates it.", "NOT FINISHED": "It was triggered, but the simulation ended before the check was complete."}[a.status];
+  return crumb([["Assertions", "#as"], [a.name]]) + `<h2>${esc(a.name)}</h2><p>${verdict(a)} ${meaning}</p>
+    <p>Instance <code>${esc(a.scope)}</code> · Source: ${at(a)} · ${a.concurrent ? "concurrent" : "immediate"} assertion</p><pre class="note" style="white-space:pre-wrap;overflow-wrap:anywhere">${esc(text.slice(0, end < 0 ? 1 : end + 1).join("\n"))}</pre>
+    <div class="cards">${a.trig === null ? "" : `<div class="card"><div>Triggered</div><div class="big">${num(a.trig)}</div></div>`}<div class="card"><div>Passed</div><div class="big">${vague(a)}${num(a.pass)}</div></div><div class="card"><div>Failed</div><div class="big">${num(a.fail)}</div></div></div>` +
+    (a.first ? `<p>First failure: ${esc(a.first.time)} in test <a href="#tests/${D.tests.findIndex(t => t.name === a.first.test)}">${esc(a.first.test)}</a>. Open the waveform of that test at this time.</p>` : "") +
+    (a.unsure ? `<p class="soft">The trigger could not be counted separately, so passes can include cycles in which the condition did not happen.</p>` : "") +
+    `<h3>By test</h3>` + table("<th>Test</th><th>Result here</th><th class=n>Failed</th>", [...by].map(([t, [p, f]]) => `<tr><td><a href="#tests/${t}">${esc(D.tests[t].name)}</a></td><td>${st(f ? "FAIL" : "PASS")}</td><td class=n>${num(f)}</td></tr>`), "No test triggered it.");
+}
+function pageTests(i) {
+  if (i === undefined) return `<h2>Tests</h2>${testTable()}<p class="soft">"Reached only by this test" counts the items that would be missed without it. A test with 0 adds no coverage.</p>`;
+  const t = D.tests[i]; if (!t) return notFound(); const rows = [];
+  D.groups.forEach((g, gi) => g.points.forEach((p, pi) => p.bins.forEach(b => { const own = b.tests.find(x => x[0] === i);
+    if (own && !b.type && match(p.name, b.name)) rows.push(`<tr><td><a href="#fn/${gi}">${esc(g.name)}</a></td><td><a href="#fn/${gi}/${pi}">${esc(p.name)}</a></td><td class=mono>${esc(b.name)}</td><td class=n>${num(own[1])}</td><td>${b.hit && b.count - own[1] < b.need ? "only this test" : ""}</td></tr>`); })));
+  return crumb([["Tests", "#tests"], [t.name]]) + `<h2>Test ${esc(t.name)}</h2><p>${t.result ? st(t.result) : "No log found"} <span class="soft">${esc(t.file)}</span></p><h3>Bins sampled by this test</h3>` +
+    table("<th>Covergroup</th><th>Coverpoint / cross</th><th>Bin</th><th class=n>Hits in this test</th><th>Needed for coverage</th>", rows, "This test sampled no bins.");
+}
+const pageHelp = () => `<h2>How the numbers are calculated</h2>
+  <h3>Functional coverage</h3><p>A bin is <b>HIT</b> when it was sampled at least <code>option.at_least</code> times (1 by default).</p>
+  <p>Coverpoint = hit bins / all bins. Covergroup = average of its coverpoints and crosses, using <code>option.weight</code>. Functional total = average of the covergroups. Ignore, illegal and default bins are not counted.</p>
+  <h3>Condition coverage</h3><p>For each condition, Verilator lists the smallest set of input rows that shows how each input changes the result. "any" means that input does not matter in that row.</p>
+  <p>Example <code>(a &amp;&amp; b) || c</code> has 4 rows: a=1 b=1 gives 1; c=1 gives 1; a=0 c=0 gives 0; b=0 c=0 gives 0. If 3 of the 4 were seen, the condition is 75% covered.</p>
+  <p>Total = all hit rows / all rows. One simulation step can hit more than one row. </p><p>Verilator counts the input values even when the code around the condition never runs. The report marks these conditions as "Never executed".</p><p>Conditions with more than 32 rows, and expressions wider than one bit, are skipped by Verilator. Other simulators count conditions differently, so their percentages can differ.</p>
+  <h3>Line, branch and toggle</h3><p>Line = blocks of statements that ran / all blocks. Branch = taken if/else ways / all ways. Toggle = each bit counts twice: once for 0 → 1 and once for 1 → 0.</p>
+  <h3>Assertions</h3><p><b>FAIL</b>: failed at least once. <b>PASS</b>: triggered and never failed. <b>NOT TRIGGERED</b>: the condition before <code>|-></code> or <code>|=></code> never happened, so nothing was checked. Passed + failed can be less than triggered when the simulation ends during a check. The time of the first failure has the same unit as the times in the simulation log.</p><p>For an immediate assertion, passed and failed count how often it was evaluated. Inside <code>always_comb</code> that can be several times in one time step.</p>
+  <h3>FSM</h3><p>States = states seen after reset / all states. Transitions = seen / written in the <code>case</code> statement; reset itself is not counted. The counters come from <code>ovf_cov.py prepare</code>. Without them, or for other coding styles, Verilator's own data is used: it finds state machines with a synchronous or active-high reset. It does not find those that use <code>negedge rst_n</code>, and it lists a transition only when its <code>if</code> has an <code>else</code>.</p>
+  <h3>Averages</h3><p>"Average" is the plain average of the coverage types shown.</p>`;
+function jump(step) {
+  const lines = [...document.querySelectorAll(".src tr.MISS, .src tr.PART")]; if (!lines.length) return;
+  const now = document.querySelector(".src tr.here"), all = [...document.querySelectorAll(".src tr")], pos = now ? all.indexOf(now) : step > 0 ? -1 : all.length;
+  const order = step > 0 ? lines : lines.slice().reverse(), next = order.find(r => step * (all.indexOf(r) - pos) > 0) || order[0];
+  if (now) now.classList.remove("here"); next.classList.add("here"); next.scrollIntoView({block: "center"});
+}
+const notFound = () => `<h2>Not found</h2><p><a href="#sum">Back to the summary</a></p>`;
+
+/* ---------- tree ---------- */
+function node(depth, href, name, p, key, tag) {
+  const here = location.hash === href, open = opened.has(key);
+  return `<div class="node${here ? " on" : ""}" style="padding-left:${6 + depth * 16}px">${key ? `<button class="twist" data-k="${key}" aria-expanded="${open}" aria-label="${open ? "Close" : "Open"} ${esc(name)}">${open ? "▼" : "▶"}</button>` : '<span class="twist"></span>'}
+    <a class="nm" href="${href}" title="${esc(name)}" style="color:inherit">${esc(name)}</a>${tag ? `<span class="tag">${tag}</span>` : ""}<span class="pc st ${level(p)}">${fmt(p)}</span></div>`;
+}
+function treeHtml(tab) {
+  const out = [], many = (tab === "fn" && D.groups.length > 1) || (tab === "code" && visibleScopes().length > 1);
+  if (many) out.push('<div class="treebar"><button class="plain" type="button" data-all="1">Open all</button><button class="plain" type="button" data-all="">Close all</button></div>');
+  if (tab === "fn") D.groups.forEach((g, gi) => {
+    const points = g.points.map((p, pi) => [p, pi]).filter(([p]) => !(onlyMissed && pointDone(p)) && match(g.name, p.name, ...p.bins.flatMap(b => [b.name, b.def])));
+    if (!points.length) return;
+    const key = "g" + gi; out.push(node(0, "#fn/" + gi, g.name, g.pct, key));
+    if (opened.has(key) || query) points.forEach(([p, pi]) => out.push(node(1, `#fn/${gi}/${pi}`, p.name, pct(p.hit, p.total), "", p.cross ? "cross" : "")));
+  });
+  if (tab === "code") for (const part of withTb ? ["design", "testbench"] : ["design"]) {
+    const list = D.scopes.map((s, i) => [s, i]).filter(([s]) => s.kind === part && match(s.name, s.module) && !(onlyMissed && scopeTotal(s)[0] === scopeTotal(s)[1]));
+    if (list.length) out.push(`<div class="sect">${part}</div>`);
+    for (const [s, i] of list) { const key = "s" + i; out.push(node(0, "#code/" + i, s.name, scopeScore(s), key));
+      if (opened.has(key)) for (const [k, v] of Object.entries(s.score)) out.push(node(1, `#code/${i}/${k}`, LABEL[k], pct(...v), "")); }
+  }
+  if (tab === "src") { out.push('<div class="sect">Source files</div>'); D.files.forEach((f, i) => { if (match(f.name)) out.push(`<div class="node${location.hash.startsWith("#src/" + i + "/") || location.hash === "#src/" + i ? " on" : ""}" style="padding-left:14px"><a class="nm" style="color:inherit" href="#src/${i}" title="${esc(f.name)}">${esc(fname(i))}</a><span class="tag">${f.kind}</span></div>`); }); }
+  return out.length > (many ? 1 : 0) ? out.join("") : (["fn", "code", "src"].includes(tab) ? '<p class="soft" style="padding:0 12px">Nothing matches.</p>' : "");
+}
+
+/* ---------- frame ---------- */
+const TABS = [["sum", "Summary"], ["fn", "Functional"], ["code", "Code"], ["src", "Source"], ["as", "Assertions"], ["tests", "Tests"], ["help", "How it is calculated"]];
+function render(keepScroll) {
+  const [tab, a, b] = (location.hash.slice(1) || "sum").split("/"), n = x => x === undefined || x === "" ? undefined : +x;
+  const top = tab === "type" ? "code" : tab;
+  if (tab === "fn" && a !== undefined) opened.add("g" + a);
+  if (tab === "code" && a !== undefined) opened.add("s" + a);
+  if (tab === "code" && a !== undefined && D.scopes[a] && D.scopes[a].kind === "testbench") { withTb = true; $("tb").checked = true; }
+  $("tabs").innerHTML = TABS.map(([k, t]) => `<a href="#${k}" class="${k === top ? "on" : ""}"${k === top ? ' aria-current="page"' : ""}>${t}</a>`).join("");
+  $("tools").style.display = ["sum", "help", ""].includes(tab) ? "none" : "";
+  $("tblabel").style.display = tab === "code" ? "" : "none";
+  $("missedlabel").style.display = ["tests", "src"].includes(tab) ? "none" : "";
+  const tree = $("tree"), scroll = tree.scrollTop; tree.innerHTML = treeHtml(tab === "type" ? "code" : tab); tree.scrollTop = scroll;
+  const page = {sum: pageSummary, fn: () => pageFunctional(n(a), n(b)), code: () => pageCode(n(a), b), type: () => pageType(a, b), src: () => pageSource(n(a) || 0, n(b)),
+    as: () => a === undefined ? pageAssert() : pageOneAssert(n(a)), tests: () => pageTests(n(a)), help: pageHelp}[tab] || notFound;
+  $("main").innerHTML = page();
+  const here = document.querySelector("tr.here");
+  if (here) here.scrollIntoView({block: "center"}); else if (!keepScroll) $("main").scrollTop = 0;
+}
+$("title").textContent = "Coverage report: " + D.title; document.title = D.title + " coverage";
+$("made").textContent = `${D.made} · ${D.tests.length} test${D.tests.length === 1 ? "" : "s"} merged`;
+const themeText = () => { const dark = document.documentElement.dataset.theme === "dark"; $("theme").textContent = dark ? "☀ Light" : "☾ Dark"; $("theme").title = dark ? "Switch to light colours" : "Switch to dark colours"; };
+$("theme").onclick = () => { const r = document.documentElement; r.dataset.theme = r.dataset.theme === "dark" ? "light" : "dark"; try { localStorage.setItem("ovf-theme", r.dataset.theme); } catch (e) { /* storage is blocked */ } themeText(); };
+themeText();
+document.addEventListener("keydown", e => {
+  if (e.ctrlKey || e.metaKey || e.altKey || /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) return;
+  if (e.key === "/" && $("tools").style.display !== "none") { e.preventDefault(); $("find").focus(); }
+  if ((e.key === "n" || e.key === "p") && document.querySelector(".src")) jump(e.key === "n" ? 1 : -1);
+});
+window.addEventListener("hashchange", () => { limit = 500; render(); });
+$("missed").onchange = e => { onlyMissed = e.target.checked; render(true); };
+$("tb").onchange = e => { withTb = e.target.checked; render(true); };
+let timer; $("find").oninput = e => { clearTimeout(timer); timer = setTimeout(() => { query = e.target.value.trim().toLowerCase(); render(true); }, 150); };
+document.addEventListener("click", e => {
+  const twist = e.target.closest("[data-k]"); if (twist) { const k = twist.dataset.k; opened.has(k) ? opened.delete(k) : opened.add(k); const t = location.hash.slice(1).split("/")[0] || "sum"; $("tree").innerHTML = treeHtml(t === "type" ? "code" : t); return; }
+  const all = e.target.closest("[data-all]"); if (all) { D.groups.forEach((g, i) => all.dataset.all ? opened.add("g" + i) : opened.delete("g" + i)); D.scopes.forEach((x, i) => all.dataset.all ? opened.add("s" + i) : opened.delete("s" + i));
+    const t = location.hash.slice(1).split("/")[0] || "sum"; $("tree").innerHTML = treeHtml(t === "type" ? "code" : t); return; }
+  const j = e.target.closest("[data-jump]"); if (j) { jump(+j.dataset.jump); return; }
+  if (e.target.closest("[data-more]")) { limit = Infinity; render(true); return; }
+  const th = e.target.closest("th[data-s]"); if (th) { const body = th.closest("table").tBodies[0], i = th.cellIndex, dir = th.dataset.d = th.dataset.d === "1" ? "-1" : "1", numeric = th.dataset.s === "n";
+    const value = row => parseFloat(row.cells[i].textContent.replace(/[^0-9.]/g, "")) || (/[0-9]/.test(row.cells[i].textContent) ? 0 : -1);      // "–" comes first
+    [...body.rows].sort((x, y) => dir * (numeric ? value(x) - value(y) : x.cells[i].textContent.localeCompare(y.cells[i].textContent, "en", {numeric: true}))).forEach(r => body.append(r)); }
+});
+D.groups.forEach((g, i) => { if (D.groups.length < 6) opened.add("g" + i); });
+render();
+</script>
+</body>
+</html>

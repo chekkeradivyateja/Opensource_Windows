@@ -14,7 +14,7 @@ There are three ways to work, and you can mix them freely:
 
 | Start | What you get |
 |---|---|
-| `Verification_Terminal.cmd` | a terminal with all tools: `vi`, `gvim`, `make sim`, `make regress`, ... (industry style) |
+| `Verification_Terminal.cmd` | a terminal with all tools: `vi`, `gvim`, `svrun`, `flow run`, `make regress`, ... (industry style) |
 | `OSS_Flow.cmd` | the **OSS Flow** window: buttons for every step, PASS in green and FAIL in red, coverage reports in the browser |
 | `gvim` / `vi` | editors with Verilog/SystemVerilog colours |
 
@@ -33,9 +33,9 @@ On other PCs they will differ. Slower disks and antivirus scanning make builds s
 | | Minimum | Recommended | Why |
 |---|---|---|---|
 | Windows | 10 (version 1803 or newer) or 11, **64-bit** on Intel/AMD | Windows 11 | the tools are 64-bit Windows programs; ARM laptops are not supported |
-| RAM | **8 GB** | **16 GB** | a UVM build needs about **3.2–3.6 GB** at its peak; design and SV flows need less than 1 GB |
+| RAM | **8 GB** | **16 GB** | a UVM build needs about **1 to 1.6 GB** (the plain build with `FAST=0`: 3.2–3.6 GB); design and SV flows need less than 1 GB |
 | Free disk | **5 GB** (the installer itself needs 3 GB) | **15 GB** | tools 1.3 GB + download 0.42 GB + your projects (see 1.3) |
-| CPU | any 64-bit Intel/AMD | 4+ cores | builds use one core (`JOBS=1`) to save RAM; only a 6-core CPU was tested |
+| CPU | any 64-bit Intel/AMD | 4+ cores | the SV flow compiles with one core (`JOBS=1`), the UVM flow with as many as the free RAM allows; only a 6-core CPU was tested |
 | Screen | 1366 × 768 | 1920 × 1080 | the OSS Flow window is about 980 × 760 |
 | Admin rights | **not needed** | | everything stays in one folder and your user folder |
 | Internet | once, for the download | | offline install from USB also works |
@@ -58,12 +58,15 @@ Or run `install_oss_flow.cmd --check`, which tests everything and changes nothin
 | | switching waveform format VCD ↔ FST (rebuild) | 18 s | 582 MB |
 | | `make covhtml`, `make synth` | 1–3 s | 16 MB |
 | **UVM** | `make lint_tb` | 7 s | 636 MB |
-| | first `make run` / `make regress` (**builds UVM + your testbench**) | **4–8 min** | **3.2–3.6 GB** |
+| | first `make run` / `make regress` (compiles your testbench; the UVM library is ready-made) | **21 s** | **0.7 GB** |
+| | after an edit in one class | 15 s | 0.6 GB |
+| | first `make run WAVES=1` or `make cov` (each has its own build) | 24 s | 0.7 GB |
+| | plain Verilator build (`FAST=0`) | 4–8 min | 3.2–3.6 GB |
 | | more tests with the same build | about 3 s each | small |
 | | `make covhtml` | 3 s | 16 MB |
 
-Any change to a `.v` or `.sv` file means a new build in the SV and UVM flows. In the design flow, each step is so
-quick that this doesn't matter.
+Any change to a `.v` or `.sv` file means a new build in the SV flow; the UVM flow compiles only the changed parts again.
+In the design flow, each step is so quick that this doesn't matter.
 
 ### 1.3 Disk space for your projects
 
@@ -73,7 +76,7 @@ Plan for these sizes.
 |---|---|---|---|
 | Design project (`design_seq_det`) | a few KB | **about 0.2 MB** (sim output, `dump.vcd`, reports, schematics) | sources only |
 | SV project (`sv_project`) | a few KB | **about 3.5 MB** (mostly the `obj_dir` build folder) | sources only |
-| UVM project (`uvm_project`) | about 10 KB | **about 0.9 GB** (the `obj_dir` build folder holds the compiled UVM library) | sources only |
+| UVM project (`uvm_project`) | about 10 KB | **about 150 MB** (the `obj_fast` build folders of the stages you use) | sources only |
 
 **Waveforms grow with your design and the simulation length.** The example `dump.vcd` is 77 KB for about 1,000
 clock cycles of a tiny design. A design with 100× more signals running 100× longer can easily produce a VCD file of
@@ -89,10 +92,11 @@ clock cycles of a tiny design. A design with 100× more signals running 100× lo
 | Tools + kept download | | about 1.7 GB |
 | Design labs | 30 × 0.2 MB | about 6 MB |
 | SV labs | 15 × 3.5 MB | about 50 MB |
-| UVM labs, **if every build is kept** | 5 × 0.9 GB | about 4.5 GB |
+| UVM library in `C:\Users\<you>\.cache\uvm_fast`, shared by all projects | 1 to 3 × 0.3 GB | up to 1 GB |
+| UVM labs, **if every build is kept** | 5 × 150 MB | about 0.8 GB |
 | UVM labs, **with `make clean`** after finishing each one | | under 1 MB |
 | Waveforms | depends on your simulations | 0.1–2 GB |
-| **Total** | | **about 3–9 GB**, so keep **15 GB free** |
+| **Total** | | **about 3–5 GB**, so keep **15 GB free** |
 
 Free space with `make clean` (or the launcher's **Clean project** button) in projects you have finished. It deletes
 only generated files; your `rtl/`, `tb/` and `sva/` files stay. You may also delete the downloaded ZIP in
@@ -107,7 +111,7 @@ projects in OneDrive or on a network drive. **The file name must equal the modul
 |---|---|---|
 | **Design** project | `rtl/*.v` (design), `tb/*_tb.v` (testbench), `simdir/Makefile` (copied from `templates/design`) | `sim.out`, `dump.vcd` (waveform), `sim_report.txt`, `lint_report.txt`, `synth_report.txt`, `synth_stat.txt`, `synth_out.v` (netlist), `*_rtl.svg` / `*_synth.svg` (schematics), `*_fsm.svg` (FSM diagram), `flow_report.txt` (one report) |
 | **SV** project | `rtl/*.v` or `*.sv`, `sva/*.sv` (assertions), `tb/*_pkg.sv` + `tb/tb_top.sv`, `sim/Makefile` (from `templates/sv`) | `obj_dir/` (build), `logs/<test>.log`, `cov/*.dat`, `cov_report.txt`, `cov_annot/`, `cov_covergroup/`, `cov_html/` (coverage), `waves_<test>.vcd/.fst`, `synth.log` |
-| **UVM** project | `rtl/*`, `tb/*_if.sv`, `tb/*_pkg.sv` (UVM classes), `tb/tb_top.sv`, `sim/Makefile` (from `templates/uvm`) | the same as SV, plus a much bigger `obj_dir/` (about 0.9 GB) |
+| **UVM** project | `rtl/*`, `tb/*_if.sv`, `tb/*_pkg.sv` (UVM classes), `tb/tb_top.sv`, `sim/Makefile` (from `templates/uvm`) | the same as SV, with `obj_fast/` as build folder (about 150 MB) |
 
 The OSS Flow window also writes `code_coverage.html` and `functional_coverage.html` (coverage reports) into the
 `sim/` folder. They're removed by **Clean project**.
@@ -200,6 +204,7 @@ OSS_Flow.cmd               starts the OSS Flow window
 Verification_Terminal.cmd  starts the terminal with all tools
 launcher/oss_flow.py       the OSS Flow window (Python, standard library only)
 templates/                 Makefile templates: design/, sv/, uvm/, basic/
+uvm_fast/                  quick UVM build: compiles the UVM library once (see its README)
 examples/                  design_seq_det (Verilog FSM), counter, sv_project (SVA + coverage), uvm_project
 docs/                      INSTALL, SYSTEM_REQUIREMENTS, TRAINEE_GUIDE, TERMINAL_CHEATSHEET, TOOLS, TROUBLESHOOTING,
                            TESTED, MAINTAINER_BUILD
@@ -215,7 +220,8 @@ The ZIP also contains the launcher, start scripts, templates, examples, trainee 
 - Verilator is **2-state**: there are no X/Z values in SV/UVM simulation. Icarus (design flow) is 4-state.
 - UVM runs **without its C/DPI part** on Windows: register backdoor access and regex in `uvm_config_db` are not
   available. Normal agent/env/sequence/scoreboard testbenches work.
-- A UVM build takes **6–8 minutes** after each change to the testbench or design.
+- A UVM build takes seconds, not milliseconds: about 15 s after an edit in the example, about 48 s in a testbench with
+  8 agents and a register model.
 - There is no single coverage database or Verdi-style debugger.
   The HTML line view shows line coverage only; the launcher's code and functional coverage reports show the rest.
 

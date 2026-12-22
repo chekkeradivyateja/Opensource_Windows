@@ -13,6 +13,7 @@ Only real results are listed here. Tested on **one PC**:
 | Basic flow | `counter`: TC1/TC2, waveforms, coverage, synth | PASS |
 | UVM | `uvm_project`: lint, testbench lint, regression (2 tests), single test with seed/verbosity/waveform, coverage | PASS (build 6–8 min, peak about 3.4–3.6 GB) |
 | UVM, failure case | adder environment with a deliberate +1 bug: 50/50 mismatches reported, UVM_ERROR 51 | correctly detected |
+| Quick UVM build (after v0.5.0, December 2026) | `uvm_project` through `Verification_Terminal.cmd`, with the changed files put into an unpacked v0.5.0: `make regress`, `make run WAVES=1`, `make cov covhtml`, `uvmrun` with one file; launcher self-test with UVM 65/65 | PASS (first build 21 s, after an edit 15 s; numbers in [uvm_fast/README.md](../uvm_fast/README.md)) |
 | Bundle only | everything above run through `Verification_Terminal.cmd` with **no other tools on PATH**: all tools came from the bundle | PASS |
 | Different folder/drive | copies of the tool folder on `D:\` and under `C:\Users\...` | PASS |
 | Editors | gvim and vi open, colour Verilog/SV, edit and save; simulation afterwards PASS | PASS (checked on screen) |
