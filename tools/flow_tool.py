@@ -145,13 +145,13 @@ def includes_of(files, folders):
     return seen
 
 
-def folder_files(folder):
-    """The source files of a folder in compile order: interfaces, packages (each after the ones it uses), the rest."""
-    files = sorted(p for p in Path(folder).iterdir() if p.is_file() and p.suffix in (".v", ".sv"))
-    inside = {p.resolve() for p in includes_of(files, [folder])}
+def folder_files(*folders):
+    """The source files of folders in compile order: interfaces, packages (each after the ones it uses), the rest."""
+    files = [p for d in folders for p in sorted(Path(d).iterdir()) if p.is_file() and p.suffix in (".v", ".sv")]
+    inside = {p.resolve() for p in includes_of(files, folders)}
     files = [p for p in files if p.resolve() not in inside]
     if not files:
-        raise Stop("no .v or .sv file in %s" % Path(folder).as_posix())
+        raise Stop("no .v or .sv file in %s" % " ".join(Path(d).as_posix() for d in folders))
     text = {p: re.sub(r'"(?:\\.|[^"\\\n])*"', '""', no_comments(read(p))) for p in files}
     home = {name: p for p in files for name in re.findall(r"^\s*package\s+(?:automatic\s+|static\s+)?(\w+)", text[p], re.M)}
     order, busy = [], set()
@@ -194,6 +194,7 @@ EXAMPLES = {
             "  vrun . -w -o             also write the waveform and open it\n  vrun tb.v -l             lint only\n",
     "svrun": "examples:\n  svrun dut.sv tb.sv       compile + simulate\n  svrun .                  all files of this folder, in the right order\n"
              "  svrun . -w -o            also write the waveform and open it\n  svrun . -C -o            coverage, and open the report\n"
+             "  svrun . -a -o            assertions: PASS / FAIL / INACTIVE in the waveform, and a table\n"
              "  svrun . --seed 5         another random seed\n",
     "uvmrun": "examples:\n  uvmrun . -t my_test      all files of this folder, run the test my_test\n  uvmrun . -s -t test_b    another test, no compile\n"
               "  uvmrun . -t my_test -w -o        waveform\n  uvmrun . -t my_test -C -o        coverage\n"
@@ -211,13 +212,15 @@ def parser(name):
     step.add_argument("-s", "--sim", action="store_true", help="simulate only: run the last compile again")
     step.add_argument("-l", "--lint", action="store_true", help="check the code only (Verilator -Wall)")
     p.add_argument("-w", "--waves", action="store_true", help="write a waveform (your code needs no $dumpfile)")
-    p.add_argument("-o", "--open", action="store_true", help="open the waveform (-w) or the coverage page (-C) after the run")
+    p.add_argument("-o", "--open", action="store_true", help="open the waveform (-w, -a) or the coverage page (-C) after the run")
     p.add_argument("--top", metavar="NAME", help="top module (default: found automatically)")
     p.add_argument("-D", action="append", default=[], metavar="NAME[=VAL]", help="define a macro")
     p.add_argument("-I", action="append", default=[], metavar="DIR", help="include folder (also +incdir+DIR)")
     p.add_argument("-f", action="append", default=[], metavar="LIST", help="read files and options from a file list")
     if name != "vrun":
         p.add_argument("-C", "--cov", action="store_true", help="code + functional coverage, with a report")
+        p.add_argument("-a", "--assertions", action="store_true",
+                       help="waveform with a PASS / FAIL / INACTIVE row for every assertion, and a table")
         p.add_argument("-t", "--test", metavar="NAME", help="UVM test (same as +UVM_TESTNAME=NAME)")
         p.add_argument("-v", "--verbosity", metavar="LEVEL", help="UVM messages: LOW, MEDIUM, HIGH, FULL, DEBUG")
         p.add_argument("--seed", type=int, metavar="N", help="random seed (default: 1)")
@@ -263,12 +266,16 @@ def options(name, argv):
         elif x.startswith("+"):
             a.plus.append(x)
         elif Path(x).is_dir():
-            a.files += folder_files(x)
+            if a.files and isinstance(a.files[-1], list):       # folders next to each other are sorted together
+                a.files[-1].append(x)
+            else:
+                a.files.append([x])
+            a.inc.append(str(Path(x)))
         elif Path(x).is_file():
             a.files.append(Path(x))
         else:
             raise Stop("file not found: %s" % x)
-    a.files = list(dict.fromkeys(a.files))
+    a.files = list(dict.fromkeys(f for x in a.files for f in (folder_files(*x) if isinstance(x, list) else [x])))
     if not a.files:
         raise Stop("give at least one source file, or . for all files of this folder (see: %s --help)" % name)
     for d in a.inc:
@@ -282,7 +289,7 @@ def options(name, argv):
     a.shown = " ".join('"%s"' % x if " " in x else x for x in (f.as_posix() for f in a.files))
     a.stem = a.src[0].stem
     a.log = a.stem + ".log"
-    for old in ("cov", "uvm"):
+    for old in ("cov", "uvm", "assertions"):
         setattr(a, old, getattr(a, old, False))
     if name == "vrun":
         if a.csrc:
@@ -299,6 +306,10 @@ def options(name, argv):
         a.plus.append("+UVM_VERBOSITY=UVM_" + level)
     if (a.test or a.verbosity) and not a.uvm:
         raise Stop("--test and --verbosity are for UVM files; none of these files uses UVM")
+    if a.assertions and a.cov:
+        raise Stop("give -a (assertions) or -C (coverage), not both")
+    if a.assertions and not coverage_page_tool():
+        raise Stop("-a needs the ovf_cov folder of this flow; it is not installed")
     if a.seed is not None:
         if a.seed < 1 or a.seed > 0x7fffffff:
             raise Stop("--seed: give a number from 1 to 2147483647")
@@ -330,15 +341,16 @@ def uvm_home():
 
 def wave_plan(a, build):
     """(file name of the waveform, extra source file that writes it or None)"""
-    text = "\n".join(no_comments(read(f)) for f in a.src + includes_of(a.src, a.inc))
+    text = "" if a.assertions else "\n".join(no_comments(read(f)) for f in a.src + includes_of(a.src, a.inc))
     named = re.search(r'\$dumpfile\s*\(\s*"([^"]+)"', text)
     if "$dumpfile" in text or "$dumpvars" in text:
         return (named.group(1) if named else None), None
     top = a.top or top_module(a.src)
     if a.name != "vrun" and not top:
         raise Stop("the top module is not clear: add --top NAME")
-    extra, name = build / "flow_waves.sv", a.stem + ".vcd"
-    body = "// written by %s -w\nmodule flow_waves;\n  initial begin $dumpfile(\"%s\"); $dumpvars; end\nendmodule\n" % (a.name, name)
+    extra, name = build / "flow_waves.sv", a.stem + ("_assert.vcd" if a.assertions else ".vcd")
+    dumped = (build / "raw.vcd").as_posix() if a.assertions else name
+    body = "// written by %s -w\nmodule flow_waves;\n  initial begin $dumpfile(\"%s\"); $dumpvars; end\nendmodule\n" % (a.name, dumped)
     if a.name != "vrun":
         body += "bind %s flow_waves flow_waves_i();\n" % top
     if not extra.is_file() or read(extra) != body:
@@ -360,7 +372,7 @@ class Build:
         self.a, self.folder, self.note = a, folder, folder / "flow_state.json"
         if a.sim and not self.note.is_file():
             raise Stop("Not compiled yet, or the last compile failed: run  %s %s%s  first"
-                       % (a.name, a.shown, " -w" if a.waves else " -C" if a.cov else ""), FAILED)
+                       % (a.name, a.shown, " -a" if a.assertions else " -w" if a.waves else " -C" if a.cov else ""), FAILED)
         folder.mkdir(parents=True, exist_ok=True)
 
     def load(self):
@@ -415,10 +427,25 @@ def compile_failed(txt, csrc=()):
     return FAILED
 
 
+def with_results(a, folder, files):
+    """Copies of the source files in which every assertion has a result signal; (files, include folders) for Verilator."""
+    p = subprocess.run([sys.executable, str(coverage_page_tool()), "prepare", "--results", "--no-fsm", "--lines", "--out", (folder / "src").as_posix(),
+                        *files, *("+incdir+" + Path(i).as_posix() for i in a.inc)], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    lines = p.stdout.decode("utf-8", "surrogateescape").split("\n")
+    if p.returncode:
+        raise Stop("the assertions could not be prepared:\n" + p.stderr.decode("utf-8", "replace"), FAILED)
+    lines = [l.strip("\r") for l in lines if l.strip()]
+    return [l for l in lines if not l.startswith("+")], [l for l in lines if l.startswith("+")]
+
+
 def verilator_compile(a, build, name, extra, txt):
     u = uvm_home() if a.uvm else ""
     args = ["-D" + d for d in a.defs] + ["+incdir+" + Path(i).as_posix() for i in a.inc]
-    src = [f.as_posix() for f in a.src + a.csrc] + ([extra.as_posix()] if extra else [])
+    src = [f.as_posix() for f in a.src]
+    if a.assertions:
+        src, folders = with_results(a, build.folder, src)
+        args = ["-D" + d for d in a.defs] + folders
+    src += [f.as_posix() for f in a.csrc] + ([extra.as_posix()] if extra else [])
     if a.top:
         args += ["--top-module", a.top]
     fast = Path(u, "../../uvm_fast/uvmfast.py")
@@ -433,7 +460,7 @@ def verilator_compile(a, build, name, extra, txt):
     say("== %s: compiling %s -> %s/" % (a.name, a.shown, build.folder.as_posix()))
     if use_fast:
         cmd = [sys.executable, fast.resolve(), "--out", build.folder.as_posix(), "--name", "sim"]
-        cmd += (["--waves", "vcd"] if a.waves else []) + (["--cov"] if a.cov else [])
+        cmd += (["--waves", "vcd"] if a.waves else []) + (["--cov"] if a.cov or a.assertions else [])
         args = [x for x in args if x != "--top-module"]
         if a.top:
             args.remove(a.top)
@@ -448,7 +475,7 @@ def verilator_compile(a, build, name, extra, txt):
         cmd = [tool("verilator"), "--binary", "--timing", "--assert", "-Wno-fatal", "-j", "1", "--no-skip-identical",
                "--prefix", "Vsim", "--Mdir", build.folder.as_posix(), "-o", "sim",
                "-MAKEFLAGS", "OPT_FAST=-O1 OPT_SLOW=-O1 OPT_GLOBAL=-O1"]
-        cmd += (["--trace"] if a.waves else []) + (["--coverage"] if a.cov else [])
+        cmd += (["--trace"] if a.waves else []) + (["--coverage"] if a.cov or a.assertions else [])
         code = stream(cmd + args + src, log=txt, quiet=True, env=verilator_env())
         record = build.folder / "Vsim__verFiles.dat"
     if code != 0 or not (build.folder / name).is_file():
@@ -456,7 +483,7 @@ def verilator_compile(a, build, name, extra, txt):
     warnings = [l for l in read(txt).splitlines() if l.startswith("%Warning")]
     if warnings:
         say("\n".join(warnings[:20]))
-    return verilator_inputs(record, build.folder) + [str(f) for f in a.files]
+    return verilator_inputs(record, build.folder) + [str(f) for f in a.files + includes_of(a.src, a.inc)]
 
 
 def icarus_compile(a, build, name, extra, txt):
@@ -486,7 +513,7 @@ def verdict(text, code):
     if code:
         return "the simulation ended with exit code %d" % code
     for line in text.splitlines():
-        if re.search(r"\bFAIL(ED|URE)?\b", line) and not re.search(
+        if re.search(r"\bFAIL(ED|URE)?\b", line) and not line.startswith("ovf_assert FAIL") and not re.search(
                 r"\b(0|no|NO|No|zero|without)\s+(\w+\s+)?FAIL|\bFAIL(ED|URE)?S?\s*[:=]\s*0+\b", line):
             return "the testbench printed: %s" % line.strip()[:100]
     return ""
@@ -515,21 +542,58 @@ def coverage_report(a, dat):
     return OK
 
 
+def assertion_report(a, dat, listing):
+    """The table with PASS, FAIL and NOT TRIGGERED."""
+    p = subprocess.run([sys.executable, str(coverage_page_tool()), "assert", "--logs", ".", "--sva", str(listing), str(dat)],
+                       stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    say(p.stdout.decode("utf-8", "replace").replace("\r\n", "\n").rstrip())
+    try:
+        without = [e for e in json.loads(Path(listing).read_text(encoding="utf-8")) if not e.get("signal")]
+    except (OSError, ValueError):
+        without = []
+    if without:
+        say("No row in the waveform for:")
+    for e in without:
+        say("  %s:%s %s   (%s)" % (e["file"], e["line"], e["name"], e.get("why") or e.get("no_row") or "it is not in a module or interface"))
+
+
+def result_lines(a, folder, wave):
+    """The waveform with the results as lines: PASS high, FAIL low, INACTIVE in the middle. True if there is one."""
+    raw = folder / "raw.vcd"
+    if not raw.is_file():
+        return False
+    code = stream([sys.executable, str(coverage_page_tool().with_name("ovf_wave.py")), "rows", raw, "--list", folder / "src" / "ovf_assert.json",
+                   "--rows", folder / "rows.json", "-o", wave])
+    raw.unlink()
+    return code == 0
+
+
+def open_assertions(a, wave, rows):
+    if a.open:
+        cmd = [sys.executable, str(coverage_page_tool().with_name("ovf_wave.py")), "view", wave, "--rows", rows, "--log", a.log]
+        stream(cmd + (["--no-open"] if os.environ.get("FLOW_NO_OPEN") else []))
+
+
 def run_files(name, argv):
     a = options(name, argv)
     if a.lint:
         return lint(a)
+    a.waves = a.waves or a.assertions
+    return build_and_run(a, name)
+
+
+def build_and_run(a, name):
     icarus = name == "vrun"
     base = Path("svrun_" + a.stem)
     if icarus:
         base = Path("vrun_" + a.stem)
-    folder = base / ("waves_cov" if a.waves and a.cov else "waves" if a.waves else "cov" if a.cov else "run")
+    folder = base / ("assert" if a.assertions else "waves_cov" if a.waves and a.cov else "waves" if a.waves else "cov" if a.cov else "run")
     build = Build(a, folder)
     program = a.stem + ".out" if icarus else "sim" + EXE
     where = Path(program) if icarus else folder / program
     txt = folder / "build.txt" if icarus else Path("svrun_%s.build.txt" % a.stem)
     wave, extra = wave_plan(a, folder) if a.waves else (None, None)
-    key = [name if icarus else "verilator", a.uvm, a.waves, os.environ.get("SVRUN_FAST", "1"), a.top, a.defs, a.inc, [str(f) for f in a.files]]
+    key = [name if icarus else "verilator", a.uvm, a.waves, a.assertions, os.environ.get("SVRUN_FAST", "1"), a.top, a.defs, a.inc, [str(f) for f in a.files]]
     changed = build.changed(key) if where.is_file() else "no program"
     if icarus and changed == "" and build.load().get("program") != checksum(where):
         changed = "the program (another vrun wrote %s)" % program
@@ -548,6 +612,13 @@ def run_files(name, argv):
             if icarus:
                 say("COMPILE FAILED (see errors above)")
                 return FAILED
+            if a.assertions:                # the original files show whether the code or the added signals are the problem
+                first = next((l for l in read(txt).splitlines() if re.search(r"%Error|error:", l)), "see the build log")
+                a.assertions = False
+                code = build_and_run(a, name)
+                if (base / "waves" / "flow_state.json").is_file():
+                    say("NOTE: no assertion rows; they could not be added to this code (your code is not the problem):\n  " + first)
+                return code
             return compile_failed(txt, a.csrc)
         build.done(key, list(dict.fromkeys(files)), started)
         if icarus:
@@ -559,12 +630,15 @@ def run_files(name, argv):
         say("Next: %s %s -s   (simulate without compiling again)" % (name, a.shown))
         return OK
 
-    dat = Path(a.stem + ".coverage.dat")
-    if a.cov:
+    dat = folder / (a.stem + ".dat") if a.assertions else Path(a.stem + ".coverage.dat")
+    if a.cov or a.assertions:
         dat.unlink(missing_ok=True)         # never report the coverage of an earlier run
+    if a.assertions:
+        (folder / "raw.vcd").unlink(missing_ok=True)
     before = os.stat(wave).st_mtime_ns if wave and Path(wave).is_file() else 0
     cmd = [tool("vvp"), "-n", program] if icarus else [where.resolve()]
-    cmd += a.plus + (["+verilator+coverage+file+" + dat.as_posix()] if a.cov else [])
+    cmd += a.plus + (["+verilator+coverage+file+" + dat.as_posix()] if a.cov or a.assertions else [])
+    cmd += ["+verilator+error+limit+10000"] if a.assertions else []     # go on after a failed assertion
     say("== %s: simulating (log: %s)" % (name, a.log))
     say(RULE)
     code = stream(cmd, log=a.log)
@@ -576,12 +650,19 @@ def run_files(name, argv):
         say("  or give design + testbench together:  %s counter.sv counter_tb.sv" % name)
     why = verdict(text, code)
     if a.waves:
-        if wave and Path(wave).is_file() and os.stat(wave).st_mtime_ns != before:
-            say("Waveform: %s   (open it: surfer %s)" % (wave, wave))
-            if a.open:
+        if (result_lines(a, folder, wave) if a.assertions else wave and Path(wave).is_file() and os.stat(wave).st_mtime_ns != before):
+            say("Waveform: %s%s" % (wave, "" if a.open else "   (open it: %s)" % ("the same command with -o" if a.assertions else "surfer " + wave)))
+            if a.assertions:
+                open_assertions(a, wave, folder / "rows.json")
+            elif a.open:
                 open_file(wave)
         else:
             say("No new waveform was written%s" % ("" if wave else ": check the $dumpfile line of your code"))
+    if a.assertions:
+        if dat.is_file():
+            assertion_report(a, dat, folder / "src" / "ovf_assert.json")
+        else:
+            say("No assertion table: it is written only when the simulation ends normally ($finish).")
     if a.cov:
         if dat.is_file():
             if coverage_report(a, dat) and not why:

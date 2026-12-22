@@ -246,9 +246,134 @@ def procedural_head(code, at):
     return not re.search(r"(\bend\w+|\bbegin\s*:\s*\w+|\bend\w*\s*:\s*\w+)$", before)
 
 
-def count_assertions(text, code, name, shared, found):
-    """[(start, end, new text)] for all assertions of one file. shared = properties of packages and included files."""
+def header_end(code, start):
+    """Position after the ';' that ends the header of the module or interface at 'start'."""
+    at = code.index(word_at(code, start), start)
+    while at < len(code):
+        if code[at] in "([{":
+            at = closing(code, at)
+            continue
+        if word_at(code, at) == "import" and not (code[at - 1].isalnum() or code[at - 1] == "_"):
+            at = code.index(";", at)                          # module m import p::*; (input a);
+            after = space(code, at + 1)
+            if code[after] not in "(#" and word_at(code, after) != "import":
+                return at + 1
+        elif code[at] == ";":
+            return at + 1
+        at += 1
+    raise Skip("module header not known")
+
+
+def clock_of(spec, code, unit):
+    """'@(posedge clk)' of a property, or '' when it is not known. unit = text of its module, code = other places to look."""
+    event = re.compile(r"@\s*(\(|[A-Za-z_][\w.]*)")
+
+    def first(text):
+        match = event.search(text)
+        if not match:
+            return ""
+        return text[match.start():closing(text, match.start(1)) if match.group(1) == "(" else match.end()]
+    found = first(spec)
+    call = re.match(r"\s*(?:disable\s+iff\s*\([^()]*\)\s*)?([A-Za-z_]\w*)\s*(\(.*\))?\s*$", spec, re.S)
+    if not found and call:
+        body = next((m for text in (unit, code) for m in re.finditer(
+            r"\bproperty\s+{}\s*(\([^;]*\))?\s*;(.*?)\bendproperty\b".format(call.group(1)), text, re.S)), None)
+        if body:
+            found = first(body.group(2))
+            formals = [re.split(r"=", f)[0].split()[-1] for f in split_list((body.group(1) or "()")[1:-1]) if f.split()]
+            values = split_list(call.group(2)[1:-1]) if call.group(2) else []
+            if any(re.search(r"\b{}\b".format(f), found) for f in formals):
+                if len(values) != len(formals) or any(v.startswith(".") for v in values):
+                    return ""
+                value_of = dict(zip(formals, values))
+                found = WORD.sub(lambda m: value_of.get(m.group(), m.group()), found)
+    if not found:
+        default = re.search(r"\bdefault\s+clocking\b[^@;]*", unit)
+        found = first(unit[default.end():]) if default and unit.startswith("@", default.end()) else ""
+    return "" if "[" in found else re.sub(r"\s+", " ", found)        # clk[i] of a generate loop is not known at the end of the module
+
+
+def result_delay(spec, properties, code):
+    """When does an implication have its result? (True, clocks after the trigger), (True, None) = not a fixed number,
+    (False, None) = no implication. Verilator also counts a pass when some implications were not triggered at all."""
+    later = r"##|\[\s*(\*|=|->)|\|->|\|=>|#-#|#=#|\b(s_)?(until|until_with|nexttime|eventually|always)\b|\b(within|throughout)\b"
+    body = strip_clock(spec)[1]
+    call = re.fullmatch(r"([A-Za-z_]\w*)\s*(\(.*\))?", body, re.S)
+    if call and call.group(1) in properties:
+        body = strip_clock(properties[call.group(1)][1] or "")[1]
+    while body.startswith("(") and closing(body, 0) == len(body):
+        body = body[1:-1].strip()
+    left = antecedent(body)
+    if not left:
+        # an implication inside 'not (...)' and similar, or a property whose text is not known
+        unknown = call and call.group(1) not in ("not", "always", "s_always", "strong", "weak") and (call.group(1) in properties or call.group(2))
+        return bool("|->" in body or "|=>" in body or unknown), None
+    right = body[body.index(left) + len(left):].strip()
+    delay, right = 1 if right.startswith("|=>") else 0, right[3:].strip()
+    named = set(re.findall(r"\b(?:sequence|property)\s+([A-Za-z_]\w*)", code))
+    match = re.match(r"##\s*(\d+)\b", right)
+    if match:
+        delay, right = delay + int(match.group(1)), right[match.end():]
+    if not re.search(later, right) and not named & set(WORD.findall(right)):
+        return True, delay
+    # a condition of one clock with a longer check: Verilator itself counts no pass without the trigger
+    return (False, None) if not re.search(later, left) and not named & set(WORD.findall(left)) else (True, None)
+
+
+def used_signals(spec, clock, code):
+    """Names in the assertion in the order they are written; properties and sequences are followed to the signals in them."""
+    name = re.compile(r"(?<![\w$.'`])[A-Za-z_]\w*(?:\s*\.\s*[A-Za-z_]\w*)*")
+    out = []
+
+    def add(text, value_of, depth):
+        for match in name.finditer(text):
+            word = re.sub(r"\s", "", match.group())
+            first, _, rest = word.partition(".")
+            if first in value_of:
+                actual, outer = value_of[first]
+                if rest:
+                    add(actual.strip() + "." + rest, outer, depth)
+                else:
+                    add(actual, outer, depth)
+                continue
+            body = depth < 8 and not rest and re.search(
+                r"\b(property|sequence)\s+{}\s*(\([^;]*\))?\s*;(.*?)\bend\1\b".format(word), code, re.S)
+            if body:
+                formals = [re.split(r"=", f)[0].split()[-1] for f in split_list((body.group(2) or "()")[1:-1]) if f.split()]
+                after = space(text, match.end())
+                values = split_list(text[after + 1:closing(text, after) - 1]) if text.startswith("(", after) else []
+                add(body.group(3), {f: (v, value_of) for f, v in zip(formals, values)}, depth + 1)
+            elif word not in out:
+                out.append(word)
+    add(clock + " " + spec, {}, 0)
+    return out
+
+
+RESULTS = """// made by ovf_prepare.py: the values of the ASSERT_... rows in the waveform
+/*verilator lint_off TIMESCALEMOD*/
+package ovf_results;
+  typedef enum logic [1:0] {INACTIVE = 0, PASS = 1, FAIL = 2} result_t;
+endpackage
+/*verilator lint_on TIMESCALEMOD*/
+"""
+
+
+def dump_calls(text, taken):
+    """The testbench's own $dumpfile, $dumpvars, ... are left out: the assertion waveform has its own file."""
+    code, out = mask(text, False), []
+    for match in re.finditer(r"\$dump(file|vars|on|off|all|flush|limit|ports\w*)\b", code):
+        end = space(code, match.end())
+        end = closing(code, end) if code.startswith("(", end) else match.end()
+        if not any(s <= match.start() < e for s, e, _ in taken):
+            out.append((match.start(), end, newlines(text[match.start():end])))
+    return out
+
+
+def count_assertions(text, code, name, shared, found, results=None):
+    """[(start, end, new text)] for all assertions of one file. shared = properties of packages and included files.
+    results: None, or the code of the packages; then every assertion in a module gets the signal ASSERT_<name>."""
     edits, used, done = [], {}, 0
+    status = {}                                               # {start of the module: [(name, clock)]}
     own = [(start, end, dict(shared, **find_properties(code[start:end]))) for start, end in units(code)]
     for match in re.finditer(r"`define\s+(\w+)((?:\\\n|[^\n])*)", mask(text, False)):
         if re.search(r"\b(assert|assume)\b", match.group(2)):
@@ -288,12 +413,33 @@ def count_assertions(text, code, name, shared, found):
             used[short] = used.get(short, 0) + 1
             if used[short] > 1:
                 short += "_n{}".format(used[short])
+            row = re.sub(r"^L(?=\d+$)", "line", short) if not label else short      # name of its row in the waveform
             kind = "a" if concurrent else "i"
             passed = "ovf_{}p_{}: cover (1);".format(kind, short)
+            unit = next(((start, end) for start, end, p in own if start <= match.start() < end), None)
+            mark = ""
+            if results is not None and unit:
+                spec = code[open_at + 1:close - 1]
+                clock = clock_of(spec, results, code[unit[0]:unit[1]]) if concurrent and word_at(code, unit[0]) != "program" else ""
+                gate, delay = result_delay(spec, properties, code + results) if concurrent else (False, None)
+                follow = trigger(spec, properties) if gate and not procedural_head(code, first + before.start() if before else match.start()) else ""
+                if gate and (delay is None or not follow or '"' in follow):
+                    entry["no_row"] = "it is not certain when it was triggered"
+                else:
+                    mark = ("/*verilator coverage_off*/ if ({1}ovf_t_{0} != $realtime || ASSERT_{0} != ovf_results::FAIL) ASSERT_{0} = ovf_results::{2}; "
+                            "ovf_t_{0} = $realtime; /*verilator coverage_on*/ ")
+                if mark and gate:                                 # a pass counts only together with its trigger; either may run first
+                    both = ("/*verilator coverage_off*/ ovf_{1}_{0} = $realtime; if (ovf_{2}_{0} == $realtime && (ovf_t_{0} != $realtime || "
+                            "ASSERT_{0} != ovf_results::FAIL)) begin ASSERT_{0} = ovf_results::PASS; ovf_t_{0} = $realtime; end /*verilator coverage_on*/ ")
+                    passed += " " + both.format(row, "p", "g")
+                elif mark:
+                    passed += " " + mark.format(row, "", "PASS")
             failed = ('ovf_{0}f_{1}: cover (1); begin static bit _ovf_seen = 0; /*verilator coverage_off*/ if (!_ovf_seen) begin '
                       '_ovf_seen = 1; $display("{2} {3}:{4} %m at %0d (unit 1e%0d s)", '
                       '$c64("vlSymsp->_vm_contextp__->time()"), $signed($c32("vlSymsp->_vm_contextp__->timeprecision()"))); end /*verilator coverage_on*/ end').format(
                           kind, short, MESSAGE, name, line)
+            if mark:
+                failed += " " + mark.format(row, "1 || ", "FAIL")
             # Verilator takes no coverage of a block with $error in it, so the added $error needs its own 'if'
             default = "/*verilator coverage_off*/ if (1) $error(\"'{}' failed.\"); /*verilator coverage_on*/".format(match.group(1))
             start = space(code, close)
@@ -320,17 +466,34 @@ def count_assertions(text, code, name, shared, found):
                 spec = trigger(code[open_at + 1:close - 1], properties)
                 if spec and '"' not in spec:
                     entry["trigger"] = "counted"
-                    new += " ovf_at_{}: cover property ({});".format(short, spec)
+                    new += " ovf_at_{}: cover property ({}){}".format(short, spec, ";")
             if concurrent and entry["trigger"] == "none" and has_trigger(code[open_at + 1:close - 1], properties):
                 entry["trigger"] = "unknown"
+            if mark and gate:
+                new += " ovf_ag_{}: cover property ({}{}) begin {} end".format(
+                    short, follow, " ##{} 1'b1".format(delay) if delay else "", both.format(row, "g", "p"))
             if "\n`line" not in new and new.count("\n") != text[close:end].count("\n"):      # line numbers must stay the same
                 raise Skip("line breaks")
             edits.append((close, end, " " + new))
             done = end
+            if mark:
+                status.setdefault(unit, []).append((row, clock))
+                entry["signal"] = "ASSERT_" + row
+                entry["uses"] = used_signals(code[open_at + 1:close - 1], clock, code + results)
             if concurrent and not label:              # Verilator copies the action of |=>, which needs a named scope
                 edits.append((match.start(), match.start(), "assert_{}: ".format(short.replace("L", "line", 1))))
         except (Skip, IndexError) as why:
             entry.update(counted=False, why=str(why) or "form not known")
+    for (start, end), items in status.items():
+        at = header_end(code, start)
+        edits.append((at, at, "".join(" ovf_results::result_t ASSERT_{0} = ovf_results::INACTIVE; /*verilator tracing_off*/ real ovf_t_{0} = -1, ovf_p_{0} = -1, ovf_g_{0} = -1; "
+                                      "/*verilator tracing_on*/".format(n) for n, _ in items)))
+        # back to INACTIVE at the next clock; right in either order with the assertion itself, which runs at the same time
+        back = "".join(" always {1} if (ovf_t_{0} != $realtime) ASSERT_{0} = ovf_results::INACTIVE;".format(n, c) for n, c in items if c)
+        if back:
+            last = code.rindex("end", start, end)
+            last = code.rindex(word_at(code, last), start, end)
+            edits.append((last, last, " /*verilator coverage_off*/{} /*verilator coverage_on*/ ".format(back)))
     return edits
 
 
@@ -465,8 +628,9 @@ def save(target, name, text):
         target.write_bytes(data)
 
 
-def prepare(args, out_dir, fsm=True):
-    """Returns (arguments for verilator, notes). args = source files and other verilator arguments."""
+def prepare(args, out_dir, fsm=True, results=False):
+    """Returns (arguments for verilator, notes). args = source files and other verilator arguments.
+    results: add a signal ASSERT_<name> with the values INACTIVE, PASS, FAIL for every assertion."""
     texts = {}
 
     def read(name):
@@ -488,7 +652,8 @@ def prepare(args, out_dir, fsm=True):
             new_args.append(arg)
             continue
         text, code, name = texts[arg], masks[arg], arg.replace("\\", "/")
-        edits = count_assertions(text, code, name, properties, found)
+        edits = count_assertions(text, code, name, properties, found, common if results else None)
+        edits += dump_calls(text, edits) if results else []
         # These copies run with an error limit, which makes Verilator ignore $stop. $fatal always ends the run.
         edits = [(start, end, real_stop(new)) for start, end, new in edits]
         edits += [(m.start(), m.end(), '$fatal(1, "$stop")') for m in STOP.finditer(mask(text, False))
@@ -525,6 +690,9 @@ def prepare(args, out_dir, fsm=True):
     (out_dir / "ovf_assert.json").write_text(json.dumps(found, indent=1), encoding="utf-8")
     skipped = [f for f in found if not f["counted"]]
     note = "{} assertions counted, {} not counted, {} state machines".format(len(found) - len(skipped), len(skipped), machines)
+    if results:
+        save(out_dir / "ovf_results.sv", "ovf_results.sv", RESULTS)
+        new_args.insert(0, (out_dir / "ovf_results.sv").as_posix())
     if own_includes:
         new_args.insert(0, "+incdir+" + (out_dir / "include").as_posix())
     return new_args + ["+incdir+" + f for f in folders], [note] + [

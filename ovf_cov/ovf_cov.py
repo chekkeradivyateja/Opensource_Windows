@@ -799,12 +799,13 @@ def main():
     p.add_argument("--out", default="ovf_src", metavar="DIR", help="folder for the copies (default: ovf_src)")
     p.add_argument("--lines", action="store_true", help="print one file per line")
     p.add_argument("--no-fsm", action="store_true", help="no state machine counters")
+    p.add_argument("--results", action="store_true", help="also a signal ASSERT_<name> (INACTIVE, PASS, FAIL) for the waveform")
     args, rest = parser.parse_known_args()
     if args.command == "prepare":
         from ovf_prepare import prepare
         if hasattr(sys.stdout, "reconfigure"):
             sys.stdout.reconfigure(encoding="utf-8", errors="surrogateescape")      # file names such as größe.sv
-        files, notes = prepare(rest, args.out, not args.no_fsm)
+        files, notes = prepare(rest, args.out, not args.no_fsm, args.results)
         print(("\n" if args.lines else " ").join(files))
         print("\n".join("ovf_cov: " + n for n in notes), file=sys.stderr)
         return

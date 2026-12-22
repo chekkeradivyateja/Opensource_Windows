@@ -7,6 +7,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
+import re
 import unittest
 from pathlib import Path
 
@@ -22,6 +24,11 @@ class good extends uvm_test;
   `uvm_component_utils(good)
   function new(string n, uvm_component p); super.new(n, p); endfunction
 endclass
+class slow extends uvm_test;
+  `uvm_component_utils(slow)
+  function new(string n, uvm_component p); super.new(n, p); endfunction
+  task run_phase(uvm_phase phase); phase.raise_objection(this); #200; phase.drop_objection(this); endtask
+endclass
 class bad extends uvm_test;
   `uvm_component_utils(bad)
   function new(string n, uvm_component p); super.new(n, p); endfunction
@@ -30,6 +37,71 @@ class bad extends uvm_test;
   ) endtask
 endclass
 module top; initial run_test(); endmodule
+"""
+
+
+SHAPES = r"""module shapes;
+  logic clk = 0, a = 0, b = 0, c = 0, d = 0;
+  always #5 clk = ~clk;
+  sequence s_bc; b ##1 c; endsequence
+  property p_named(x, y); @(posedge clk) x |-> y; endproperty
+  property p_dis; @(posedge clk) disable iff (d) a |=> b; endproperty
+  p1:  assert property (@(posedge clk) a |-> b) else $warning("x");
+  p2:  assert property (@(posedge clk) a |=> b) else $warning("x");
+  p3:  assert property (@(posedge clk) a |-> ##1 b) else $warning("x");
+  p4:  assert property (@(posedge clk) a ##1 b |-> c) else $warning("x");
+  p5:  assert property (@(posedge clk) a ##1 b |=> c) else $warning("x");
+  p6:  assert property (@(posedge clk) a |-> b ##1 c) else $warning("x");
+  p7:  assert property (@(posedge clk) a |-> ##[1:3] b) else $warning("x");
+  p8:  assert property (@(posedge clk) a || b) else $warning("x");
+  p9:  assert property (@(posedge clk) $rose(a) |-> b) else $warning("x");
+  p10: assert property (p_named(a, c)) else $warning("x");
+  p11: assert property (p_dis) else $warning("x");
+  p12: assert property (@(posedge clk) a |-> s_bc) else $warning("x");
+  p13: assert property (@(posedge clk) a |-> b[*2]) else $warning("x");
+  p14: assert property (@(posedge clk) disable iff (d) (a |-> c)) else $warning("x");
+  always @(posedge clk) p23: assert (a || b || c) else $warning("x");
+  p15: assert property (@(posedge clk) (a && b) |-> (c || d)) else $warning("x");
+  p16: assert property (@(posedge clk) a ##1 b |-> ##[1:3] c) else $warning("x");
+  p17: assert property (@(posedge clk) a ##1 b |=> ##1 c) else $warning("x");
+  p18: assert property (@(posedge clk) a[*2] |=> b) else $warning("x");
+  p19: assert property (@(posedge clk) a |-> ##2 (b && c)) else $warning("x");
+  p20: assert property (@(posedge clk) not (a ##1 b)) else $warning("x");
+  p21: assert property (@(posedge clk) s_bc |-> a) else $warning("x");
+  p22: assert property (@(posedge clk) a |=> b ##1 c) else $warning("x");
+  logic sa, sb, sc, sd;
+  always @(posedge clk) begin sa = $sampled(a); sb = $sampled(b); sc = $sampled(c); sd = $sampled(d); end
+  always @(posedge clk) #1 $display("R %b %b %b %b %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d", sa, sb, sc, sd,
+    ASSERT_p1, ASSERT_p2, ASSERT_p3, ASSERT_p4, ASSERT_p5, ASSERT_p6, ASSERT_p7, ASSERT_p8, ASSERT_p9, ASSERT_p10, ASSERT_p11, ASSERT_p12, ASSERT_p13, ASSERT_p14, ASSERT_p15, 9, ASSERT_p17, ASSERT_p18, ASSERT_p19, ASSERT_p20, ASSERT_p21, ASSERT_p22);
+  initial begin repeat (400) @(negedge clk) begin a = $urandom_range(2) == 0; b = $urandom_range(1); c = $urandom_range(1); d = $urandom_range(5) == 0; end $finish; end
+endmodule
+"""
+PLACES = r"""interface bus_if #(parameter W = 4) (input logic clk);
+  logic v; logic [W-1:0] d;
+  default clocking cb @(posedge clk); endclocking
+  a_known: assert property (v |-> d != 0) else $warning("zero");
+endinterface
+module chk import p::*; (input logic clk, input logic [1:0] r, g);
+  for (genvar i = 0; i < 2; i++) begin : lane
+    a_gnt: assert property (@(posedge clk) r[i] |=> g[i]) else $warning("no grant");
+  end
+endmodule
+program tst(input logic clk);
+  initial begin a_prog: assert (1); end
+endprogram
+module dut(input logic clk, input logic [1:0] r, output logic [1:0] g); always_ff @(posedge clk) g <= r; endmodule
+bind dut chk u_chk (.*);
+class k; function void f(); assert (1); endfunction endclass
+module top;
+  import p::*;
+  logic clk = 0; logic [1:0] r = 0, g;
+  always #5 clk = ~clk;
+  bus_if #(4) b0 (clk); bus_if #(8) b1 (clk);
+  dut d(.*); tst t(.*);
+  final a_fin: assert (1);
+  initial begin $dumpfile("mine.vcd"); $dumpvars; $display("clocks in signals"); end
+  initial begin k o = new(); o.f(); b0.v = 0; b1.v = 0; b0.d = 1; b1.d = 0; repeat (6) begin @(negedge clk); r = r + 1; b1.v = ~b1.v; end $finish; end
+endmodule
 """
 
 
@@ -101,6 +173,21 @@ class Sources(Base):
         self.write("z_if.sv", "interface my_if; endinterface\n")
         self.write("cls.sv", "class c; endclass\n")
         self.assertEqual([p.name for p in F.folder_files(self.dir)], ["z_if.sv", "c_pkg.sv", "b_pkg.sv", "a_top.sv"])
+
+    def test_folders_together(self):
+        """A package in a later folder is compiled first; the folders are also include folders."""
+        for name, text in (("rtl/a.sv", "module a import p::*; (); `include \"x.svh\"\nendmodule\n"), ("tb/p.sv", "package p; endpackage\n"),
+                           ("tb/t.sv", "module t; a u(); endmodule\n"), ("inc/x.svh", "\n")):
+            (self.dir / name).parent.mkdir(exist_ok=True)
+            self.write(name, text)
+        old = os.getcwd()
+        os.chdir(str(self.dir))
+        try:
+            a = F.options("svrun", ["rtl", "tb", "-I", "inc"])
+        finally:
+            os.chdir(old)
+        self.assertEqual([str(f).replace("\\", "/") for f in a.src], ["tb/p.sv", "rtl/a.sv", "tb/t.sv"])
+        self.assertEqual(sorted(a.inc), ["inc", "rtl", "tb"])
 
     def test_top(self):
         d = self.write("d.v", "module dut(input a); endmodule\nmodule sub #(parameter N=1)(input a); endmodule\n")
@@ -257,6 +344,117 @@ class Verilator(Base):
         self.assertNotEqual(pick(one), pick(two))
 
 
+class Assertions(Base):
+    """svrun -a: a line for every assertion in the waveform (PASS high, FAIL low, INACTIVE in the middle) and the table."""
+    prefix = "flow_tool_"
+
+    def test_rows_are_right(self):
+        """Random signals: every row must agree with a separate model of the assertion, clock by clock."""
+        self.write("shapes.sv", SHAPES)
+        out = self.expect(0, ["p16   (it is not certain", "Waveform: shapes_assert.vcd"], "svrun", "shapes.sv", "-a", without=["%Error", "NOTE"])
+        rows = [tuple(map(int, l.split()[1:])) for l in out.splitlines() if l.startswith("R ")]
+        a, b, c, d = [[r[i] for r in rows] for i in range(4)]
+        n, res = len(rows), {}
+        self.assertEqual(n, 400)
+
+        def put(k, t, ok):
+            if t < n:
+                res.setdefault((k, t), []).append(ok)
+        for t in range(n - 6):                              # results of the check that starts at clock t
+            put(8, t, a[t] | b[t])
+            put(20, t + a[t], not (a[t] and b[t + 1]))
+            if b[t] and c[t + 1]:
+                put(21, t + 1, a[t + 1])
+            if not a[t]:
+                continue
+            put(1, t, b[t])
+            put(10, t, c[t])
+            put(2, t + 1, b[t + 1])
+            put(3, t + 1, b[t + 1])
+            put(19, t + 2, b[t + 2] & c[t + 2])
+            put(22, t + 1 + b[t + 1], b[t + 1] & c[t + 2])
+            put(6, t + b[t], b[t] & c[t + 1])
+            put(12, t + b[t], b[t] & c[t + 1])
+            put(13, t + b[t], b[t] & b[t + 1])
+            first = next((i for i in (1, 2, 3) if b[t + i]), 0)
+            put(7, t + (first or 3), first > 0)
+            if t == 0 or not a[t - 1]:
+                put(9, t, b[t])
+            if not d[t]:
+                put(14, t, c[t])
+                if not d[t + 1]:
+                    put(11, t + 1, b[t + 1])
+            if b[t]:
+                put(15, t, c[t] | d[t])
+            if a[t + 1]:
+                put(18, t + 2, b[t + 2])
+            if b[t + 1]:
+                put(4, t + 1, c[t + 1])
+                put(5, t + 2, c[t + 2])
+                put(17, t + 3, c[t + 3])
+        for k in [*range(1, 16), *range(17, 23)]:
+            seen = [r[3 + k] for r in rows[4:n - 6]]
+            right = [0 if (k, t) not in res else 1 if all(res[k, t]) else 2 for t in range(4, n - 6)]
+            self.assertEqual(seen, right, "assertion p%d" % k)
+            self.assertTrue({1, 2} <= set(seen), "assertion p%d was not really tested" % k)
+            line = [0] + [r[3 + k] for r in rows]           # the same in the waveform (INACTIVE before the first clock)
+            line = ["-1l"[v] for i, v in enumerate(line) if i == 0 or v != line[i - 1]]
+            drawn = self.changes("shapes_assert.vcd", "p%d" % k)
+            self.assertEqual(drawn[:len(line)], line, "waveform of p%d" % k)
+            self.assertLessEqual(len(drawn), len(line) + 1)
+
+    def changes(self, wave, name):
+        """The values of a 1-bit signal in a VCD file, one for each change."""
+        text = (self.dir / wave).read_text()
+        ident = re.search(r"\$var wire 1 (\S+) %s \$end" % name, text).group(1)
+        values = re.findall(r"^([^#])%s$" % re.escape(ident), text[text.index("$enddefinitions"):], re.M)
+        return [v for i, v in enumerate(values) if i == 0 or v != values[i - 1]]
+
+    def test_places(self):
+        """Interfaces, bind, generate loops, programs, classes; the user's own $dumpfile and names."""
+        self.write("p.sv", "package p; localparam PASS = 1; endpackage\n")
+        self.write("g.sv", PLACES)
+        out = self.expect(0, ["FAIL           top.b1.a_known", "NOT TRIGGERED  top.b0.a_known", "PASS           top.d.u_chk.lane[*].a_gnt",
+                              "g.sv:16    (it is not in a module", "clocks in signals"], "svrun", ".", "-a", "-o", without=["%Error", "NOTE"])
+        self.assertIn("RESULT: run finished", out)                      # 'else $warning' does not fail a run
+        self.assertFalse((self.dir / "mine.vcd").exists())
+        view = (self.dir / "p_assert.view.sucl").read_text()             # one group for each assertion: its signals, then the result
+        for name, where, signals in (("b1__a_known", "top.b1", "clk v d a_known"), ("a_gnt", "top.d.u_chk", "clk r g a_gnt"), ("a_fin", "top", "a_fin")):
+            self.assertIn("\n".join(["divider_add " + name] + ["variable_add %s.%s" % (where, n) for n in signals.split()]) + "\n", view)
+        self.viewer_start("p_assert.vcd", self.dir / "svrun_p" / "assert" / "rows.json")
+
+    def viewer_start(self, wave, rows):
+        """Surfer must be started where it finds the colours, with paths that are right there (a small script stands in for it)."""
+        seen = self.dir / "seen.txt"
+        fake = self.dir / ("fake.cmd" if os.name == "nt" else "fake.sh")
+        fake.write_text('@cd > "%s"\n@echo %%* >> "%s"\n' % (seen, seen) if os.name == "nt" else '#!/bin/sh\npwd > "%s"\necho "$@" >> "%s"\n' % (seen, seen))
+        fake.chmod(0o755)
+        env = dict(os.environ, SURFER=str(fake), DISPLAY=os.environ.get("DISPLAY") or ":0")
+        tool = F.coverage_page_tool().with_name("ovf_wave.py")
+        subprocess.run([sys.executable, str(tool), "view", wave, "--rows", str(rows)], cwd=str(self.dir), env=env, check=True, stdout=subprocess.DEVNULL)
+        for _ in range(100):
+            if seen.is_file() and seen.read_text().count("\n") >= 2:
+                break
+            time.sleep(0.1)
+        folder, words = seen.read_text().splitlines()[:2]
+        self.assertTrue(os.path.samefile(folder.strip(), str(rows.parent / "view")), folder)
+        self.assertIn(str((self.dir / wave).resolve()), words)
+        self.assertIn("p_assert.view.sucl", words)
+        self.assertIn('theme = "assertions"', (Path(folder.strip()) / ".surfer" / "config.toml").read_text())
+        colours = (Path(folder.strip()) / ".surfer" / "themes" / "assertions.toml").read_text()
+        for name in ("variable_default", "variable_dontcare", "variable_weak"):
+            self.assertRegex(colours, name + ' = "[0-9a-f]{6}"')
+
+    def test_rows_not_possible(self):
+        """Code that has our signal name already: a normal waveform and a note, not an error."""
+        self.write("t.sv", "module t; logic clk = 0; int ASSERT_a; always #5 clk = ~clk;\n  a: assert property (@(posedge clk) 1);\n"
+                           "  initial begin #50 $display(\"done %0d\", ASSERT_a); $finish; end endmodule\n")
+        self.expect(0, ["done 0", "Waveform: t.vcd", "NOTE: no assertion rows"], "svrun", "t.sv", "-a")
+        self.expect(2, "not both", "svrun", "t.sv", "-a", "-C")
+        self.write("bad.sv", "module bad; initial oops; endmodule\n")
+        self.expect(1, "COMPILE FAILED", "svrun", "bad.sv", "-a", without=["NOTE"])
+
+
 @unittest.skipUnless(os.environ.get("UVM"), "set UVM=1 to run it")
 class Uvm(Base):
     def test_uvm(self):
@@ -276,6 +474,13 @@ class Uvm(Base):
         self.expect(0, "Waveform: tb.vcd", "uvmrun", "tb.sv", "-t", "good", "-w")
         self.expect(0, "Coverage page: tb_cov_html/index.html", "uvmrun", "tb.sv", "-t", "good", "-C")
         self.expect(0, "LINT PASSED", "uvmrun", "tb.sv", "-l")
+
+    def test_uvm_assertions(self):
+        self.write("text.svh", '"data mismatch"\n')
+        self.write("tb.sv", UVM_TB.replace("module top;", "module top; bit clk; always #5 clk = ~clk; bit [3:0] n; always @(posedge clk) n++;\n"
+                                           "a_low: assert property (@(posedge clk) n[0] |=> !n[0]); a_no: assert property (@(posedge clk) n > 9 |-> 0);\n"))
+        self.expect(1, ["PASS           top.a_low", "FAIL           top.a_no", "Waveform: tb_assert.vcd", "RESULT: FAIL"],
+                    "uvmrun", "tb.sv", "-t", "slow", "-a", "-o")
 
 
 # ---------------------------------------------------------------- flow

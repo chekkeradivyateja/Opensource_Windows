@@ -9,14 +9,18 @@
          --log logs/test.log                  the same, but only if the log has a failure and you saved no own view
          --at 250ns                           go to this time
          --scope tb_top.dut.u1                show the signals of this instance only (comma for more)
+         --rows rows.json                     one group for every assertion: its signals and its result ('svrun -a')
          --add "state,*valid*"                show also these signals, from any instance
          --viewer surfer|gtkwave  --no-open   other viewer / only write the view file
+  ovf_wave.py rows raw.vcd --list ovf_assert.json -o waves.vcd --rows rows.json
+                                              results of assertions as lines: PASS high, FAIL low, INACTIVE in the middle
   ovf_wave.py info waves.fst                  length, number of signals and the instances in the file
 
 Times: 250ns, 1.5us, or a plain number as printed in the simulation log. Reads the VCD and FST files of Verilator.
 """
 import argparse
 import fnmatch
+import json
 import math
 import os
 import re
@@ -285,6 +289,87 @@ def first_failure(log, scale):
     return min(found, key=lambda f: (f[0], not f[2])) if found else None
 
 
+RESULT = {b"b0": b"-", b"b1": b"1", b"b10": b"l"}      # INACTIVE, PASS, FAIL as drawn by Surfer: middle, high, low
+COLOURS = """# made by ovf_wave.py, only for the waveforms of 'svrun -a'
+variable_default = "56c126"
+variable_dontcare = "4f8cff"
+variable_weak = "f44747"
+"""
+
+
+def rows(args):
+    """Copy of a VCD file in which the 2-bit signals ASSERT_<name> are 1-bit signals <name>."""
+    try:
+        listed = json.loads(Path(args.list).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        listed = []
+    uses = {}
+    for entry in listed:
+        if entry.get("signal"):
+            uses.setdefault(entry["signal"], []).append(entry.get("uses", []))
+    scope, names, changed, found = (), set(), {}, []
+    with open(args.wave, "rb") as src, open(args.out, "wb") as out:
+        for line in src:
+            words = line.split()
+            if words[:1] == [b"$scope"]:
+                scope += (words[2].decode(errors="replace"),)
+            elif words[:1] == [b"$upscope"]:
+                scope = scope[:-1]
+            elif words[:1] == [b"$var"]:
+                name = words[4].decode(errors="replace")
+                if name in uses and words[2] == b"2":
+                    changed[words[3]] = True
+                    found.append((scope, name))
+                    line = line[:line.index(b"$var")] + b" ".join([b"$var", words[1], b"1", words[3], name[len("ASSERT_"):].encode(), b"$end\n"])
+                else:
+                    names.add(scope + (re.sub(r"\[.*", "", name),))
+            out.write(line)
+            if words[:1] == [b"$enddefinitions"]:
+                break
+        for line in src:
+            if line[:1] == b"b":
+                value, _, ident = line.strip().partition(b" ")
+                if ident in changed:
+                    value = value.replace(b"b0", b"b", 1) if len(value) == 3 and value[1:2] == b"0" else value
+                    line = RESULT.get(value if value != b"b" else b"b0", b"x") + ident + b"\n"
+            out.write(line)
+    groups = []
+    for scope, name in found:
+        best = []
+        for words in uses[name]:                              # the same name can be used in two modules: take the one that fits
+            here = []
+            for word in words:
+                for at in range(len(scope), 0, -1):           # also signals of the module around it
+                    path = scope[:at] + tuple(word.split("."))
+                    if path in names:
+                        here.append(list(path))
+                        break
+            best = max(best, here, key=len)
+        groups.append({"row": list(scope) + [name[len("ASSERT_"):]], "signals": best})
+    Path(args.rows).write_text(json.dumps(groups), encoding="utf-8")
+
+
+def assertion_groups(wave, file):
+    """[(name, [signals and then the result])] from the file that 'rows' wrote."""
+    known = {}
+    for s in wave.signals:
+        known.setdefault(s[0] + (re.sub(r"\[.*", "", s[1]),), s)
+    out, wanted = [], json.loads(Path(file).read_text(encoding="utf-8"))
+    short = [g["row"][-1] for g in wanted]
+    for g in wanted:
+        signals = [known[tuple(p)] for p in g["signals"] + [g["row"]] if tuple(p) in known]
+        out.append((g["row"][-1] if short.count(g["row"][-1]) == 1 else ".".join(g["row"][1:]), signals))
+    return out
+
+
+def colours(folder):
+    """A folder with the colours for the assertion rows. Surfer reads it when it is started there; the user's own settings stay."""
+    (folder / ".surfer" / "themes").mkdir(parents=True, exist_ok=True)
+    (folder / ".surfer" / "config.toml").write_text('theme = "assertions"\n', encoding="utf-8")
+    (folder / ".surfer" / "themes" / "assertions.toml").write_text(COLOURS, encoding="utf-8")
+    return folder
+
+
 def choose(wave, scopes, extra, fail_scope):
     """[(group title, [signals])]: clock and reset first, then each instance; no signal twice."""
     by_scope, shown, groups = {}, set(), []
@@ -403,6 +488,8 @@ def view(args):
              "and WAVE_FROM must be before the end of the test.".format(wave.path))
     split = lambda text: [t.strip() for t in (text or "").split(",") if t.strip()]
     groups = choose(wave, split(args.scope), split(args.add), fail_scope)
+    if args.rows:
+        groups = assertion_groups(wave, args.rows)
     viewer = args.viewer or ("surfer" if shutil.which("surfer") or os.environ.get("SURFER") else "gtkwave")
     base = wave.path.with_suffix("")
     mine = [p for p in (Path(str(base) + ".surf.ron"),) if p.is_file() and viewer == "surfer" and not (args.fail or args.at or args.add)]
@@ -421,7 +508,11 @@ def view(args):
     if mine:
         print("Using your saved view {}".format(mine[0]))
     command = [program, str(wave.path), "--state-file", str(mine[0])] if mine else [program, str(wave.path), "--command-file", str(files[viewer])] if viewer == "surfer" else [program, str(wave.path), str(files[viewer])]
-    subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    where = None
+    if args.rows and viewer == "surfer":
+        where = str(colours(Path(args.rows).resolve().parent / "view"))
+        command = [str(Path(c).resolve()) if i in (1, 3) else c for i, c in enumerate(command)]
+    subprocess.Popen(command, cwd=where, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                      **({} if os.name == "nt" else {"start_new_session": True}))
 
 
@@ -473,11 +564,17 @@ def main():
     p.add_argument("wave")
     p.add_argument("--scope")
     p.add_argument("--add")
+    p.add_argument("--rows")
     p.add_argument("--at")
     p.add_argument("--fail", action="store_true")
     p.add_argument("--log")
     p.add_argument("--viewer", choices=("surfer", "gtkwave"))
     p.add_argument("--no-open", action="store_true")
+    p = sub.add_parser("rows", help="assertion results as lines in a waveform")
+    p.add_argument("wave")
+    p.add_argument("--list", required=True)
+    p.add_argument("--rows", required=True)
+    p.add_argument("-o", "--out", required=True)
     p = sub.add_parser("info", help="length, signals and instances of a waveform file")
     p.add_argument("wave")
     args = parser.parse_args()
@@ -492,7 +589,7 @@ def main():
             path.write_bytes(text)
         print(path.as_posix())
     else:
-        {"args": run_options, "view": view, "info": info}[args.command](args)
+        {"args": run_options, "view": view, "info": info, "rows": rows}[args.command](args)
 
 
 if __name__ == "__main__":

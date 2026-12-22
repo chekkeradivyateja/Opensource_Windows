@@ -109,11 +109,13 @@ They still work, for example `verilator_coverage --report summary coverage.dat`.
 ## Limits compared with VCS/Questa/Verdi
 - No UCDB or VDB database; the reports read Verilator's `.dat` files. Exclusions are not supported.
 - State machines are found only in `case` statements with named states.
-- Assertion results are in the reports and the log, not as a row in the waveform.
+- Assertion results as lines in the waveform (PASS high, FAIL low, INACTIVE in the middle): only with `svrun -a` and `uvmrun -a`,
+  not with the Makefiles.
 - `get_coverage()` works on a whole covergroup only, not on a single coverpoint or cross.
 
 ## Files in this folder
 - `ovf_cov.py`, `report_page.html`: terminal and HTML reports; `ovf_prepare.py`: adds the counters to the copies
+  (`--results`: also a signal with the result of every assertion)
 - `ovf_wave.py`: waveform module, run options and viewer files
 - `ovf_build.sh`: used by the Makefile templates for the compile
 - `ovf_fresh.sh`: run before a compile; makes sure that every edit is compiled (Verilator 5.054 itself misses a

@@ -20,6 +20,7 @@ gvim file.sv &                             # editor window   (or: vi file.sv   -
 | Compile only | `vrun . -c` | `svrun . -c` | `uvmrun . -c` |
 | Waveform, and open it | `vrun . -w -o` | `svrun . -w -o` | `uvmrun . -t my_test -w -o` |
 | Coverage, and open the page | – | `svrun . -C -o` | `uvmrun . -t my_test -C -o` |
+| Assertions: waveform + table | – | `svrun . -a -o` | `uvmrun . -t my_test -a -o` |
 | Lint | `vrun . -l` | `svrun . -l` | `uvmrun . -l` |
 | More or fewer UVM messages | – | – | `-v HIGH`, `-v LOW` |
 
@@ -28,6 +29,14 @@ gvim file.sv &                             # editor window   (or: vi file.sv   -
 - Nothing changed since the last compile? Then it is not compiled again. If you use `-s` after an edit, the command
   says that the **old** program runs.
 - `-w` needs no `$dumpfile` in your code. `-w` and `-C` have their own build: use the same letters again with `-s`.
+- `-a` writes the waveform `<name>_assert.vcd` with one group for every property: the signals it uses, then its result:
+  - PASS: green line, high. FAIL: red line, low. Both at the clock where the check ends.
+  - INACTIVE: flat blue line in the middle, nothing was checked at that clock.
+  - Without `property` (plain `assert (...)`) the line keeps the last result.
+
+  With `-o` Surfer opens at the first failure. The colours are set by `-o`; when you open the file yourself, use `-a -o`.
+  A table with PASS, FAIL and NOT TRIGGERED is printed. Your files are not changed; copies are compiled. An assertion
+  without a line is listed with the reason.
 - The last line is always `RESULT: ...`; the exit code is 0 only if the run was good.
 - `svrun` cannot compile in a folder with a space in its name (GNU make); it says so.
 - All options: `vrun --help`, `svrun --help`, `uvmrun --help`.

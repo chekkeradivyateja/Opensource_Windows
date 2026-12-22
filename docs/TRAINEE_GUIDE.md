@@ -75,8 +75,8 @@ run `make sim` in the terminal, and then open the coverage report from the launc
    - The examples: an 8-bit ALU, a sequence detector (FSM), an SV testbench, a UVM testbench.
    - **Your own folders**: empty folders with the names you type.
 
-   **Browse** opens a project you already have: click its **Makefile** (in `sim/` or `simdir/`), or any file in
-   the project. **Recent** lists the last 8 projects. The project you used last opens again by itself at the
+   **Browse folder** opens any folder you already have, with or without a Makefile. **Browse files** takes one or
+   several `.sv` / `.v` files (Ctrl+click), or a **Makefile**. **Recent** lists the last 8 projects. The project you used last opens again by itself at the
    next start.
 2. **New file** asks for the module name and type (`.v` or `.sv`), creates the file and opens it in gvim.
    **Edit RTL** and **Edit testbench** open existing files. Save with **Ctrl+S**.
@@ -85,6 +85,12 @@ run `make sim` in the terminal, and then open the coverage report from the launc
      **FSM diagram**, **Gate-level sim**, **Coverage**, **Full report**. (**Gate-level sim** and **Coverage** are
      there in design projects made with v0.5.0 or later; see A11.)
    - SV/UVM: **Run test** (Test, Seed, Save waveform), **Regression**, **Waveform**, **Synthesize**.
+   - **No Makefile**: the files are run directly with `vrun`, `svrun` or `uvmrun` (the command is shown at the bottom).
+     A folder: all its `.sv` / `.v` files, also those in its sub-folders. Chosen files: only these (**Use all files**
+     goes back to the folder). Buttons: **Compile**, **Simulate** (compiles what changed), **Waveform**, **Lint**,
+     **Coverage**, **Open log**. Tick **Save waveform**, **Coverage** or **Assertions** before Simulate. **Assertions**
+     shows PASS (green, high), FAIL (red, low) and INACTIVE (blue, middle) for each property below its signals.
+     If you choose a source file of a project that has a Makefile, the launcher asks which of the two you want.
    - Basic flow (`TC1`, `TC2` tests): choose the **Testbench top** (it is written into the Makefile as `TOP`).
      A red note says when the Makefile's `TOP` is not a module of your project, or when it does not compile
      a `.v` testbench file.
@@ -93,7 +99,7 @@ run `make sim` in the terminal, and then open the coverage report from the launc
      project's Makefile has no such step, the launcher runs Yosys on the `rtl/` files itself and writes the
      results into `yosys/` in the run folder; your Makefile is not changed.
    - **Your own Makefile** (for example a lab Makefile with `TC1`, `TC2`, `regress_12`, `report_12`):
-     **Browse** to the project folder or straight to its `sim/` folder. The launcher reads the targets from
+     **Browse folder** to the project folder or straight to its `sim/` folder. The launcher reads the targets from
      the Makefile: **Test** lists `TC1`, `TC2`, ... (**Run test**; **Seed** is optional and is passed as
      `SEED1=`, `SEED2=`, ... if the Makefile has those), **Regression** lists `regress_...` (**Run regression**),
      **Other target** lists the rest (`report_12`, `sv_cmp`, `covtxt`, `clean`, ...; **Run target**).

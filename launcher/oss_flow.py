@@ -5,6 +5,7 @@ Verification Terminal (the command is shown at the bottom of the window),
 so the launcher, the terminal and gvim/vi can be mixed freely.
 Uses only the Python standard library (tkinter) that ships in the bundle.
 """
+import json
 import os
 import queue
 import re
@@ -46,7 +47,7 @@ NEW_PROJECTS = [
 FLOW_NAMES = {"design": "Design flow (Verilog)", "sv": "SystemVerilog verification",
               "uvm": "UVM verification", "basic": "Basic SystemVerilog (TC1, TC2 tests)",
               "make": "Your Makefile (tests and regressions read from it)",
-              "none": "No Makefile yet (looked in sim/, simdir/ and the project folder)"}
+              "none": "no Makefile: the files are compiled and run directly (vrun, svrun, uvmrun)"}
 # Project type: decides which run options are shown (Seed, Verbosity, UVM test names)
 KIND_NAMES = {"design": "Design (Verilog)", "sv": "SV testbench", "uvm": "UVM testbench"}
 # targets of a Makefile line "name:" (not "name := value"); simulator-specific variants are hidden
@@ -323,6 +324,72 @@ def single_file_command(path, lint=False, extra="", mode="", kind=None, more=())
     if extra.strip():
         cmd += " " + extra.strip()
     return p.parent, cmd
+
+
+def uvm_tests(files):
+    """(names of the UVM tests in the files, True if run_test("name") in the code already names one)."""
+    text = "\n".join(strip_comments(Path(f).read_text(errors="replace")) for f in files)
+    base = dict(re.findall(r"\bclass\s+(\w+)\s+extends\s+(\w+)", text))
+
+    def is_test(name):
+        seen = set()
+        while name in base and name not in seen:
+            seen.add(name)
+            name = base[name]
+        return name == "uvm_test"
+    tests = [n for n in base if is_test(n)]
+    leaf = [n for n in tests if n not in base.values()]             # the tests before their base classes
+    return leaf + [n for n in tests if n not in leaf], bool(re.search(r'\brun_test\s*\(\s*"\w+"', text))
+
+
+def files_command(proj, kind, files, chosen=False, step="", waves=False, cov=False, sva=False, top="", seed="", test="",
+                  verbosity="", extra=""):
+    """vrun / svrun / uvmrun for a project folder without a Makefile (it runs in proj).
+    files: the sources; chosen: exactly these files, else every folder that holds one of them.
+    step: '' = compile what changed + simulate, 'compile' or 'lint'."""
+    proj = Path(proj)
+    files = [Path(f) for f in files]
+    src = [f for f in files if f.suffix.lower() in HDL_EXTS]
+    tool = "uvmrun" if kind == "uvm" else "vrun" if kind == "design" and all(f.suffix.lower() == ".v" for f in src) else "svrun"
+    rel = lambda p: os.path.relpath(str(p), str(proj)).replace("\\", "/")
+    if chosen:
+        items = [rel(f) for f in order_single_files(src)]
+    else:
+        items = list(dict.fromkeys(rel(f.parent) for f in src))
+        for d in dict.fromkeys(rel(f.parent) for f in files):
+            if d not in items:                                      # a folder with include files only
+                items += ["-I", d]
+    words = [tool] + [i if re.match(r"^[\w./-]+$", i) else shq(i) for i in items]
+    if step:
+        words.append({"compile": "-c", "lint": "-l"}[step])
+    if top:
+        words += ["--top", top]
+    if step != "lint":
+        if sva and tool != "vrun":
+            words.append("-a")
+        else:
+            words += ["-w"] * bool(waves) + ["-C"] * bool(cov and tool != "vrun")
+        if step != "compile":
+            if tool != "vrun" and seed.strip():
+                words += ["--seed", seed.strip()]
+            if tool == "uvmrun":
+                words += (["-t", test] if test else []) + (["-v", verbosity.replace("UVM_", "")] if verbosity else [])
+        if extra.strip():
+            words.append(extra.strip())
+    return " ".join(words)
+
+
+def files_outputs(lines):
+    """{'log', 'wave', 'cov'}: file names that vrun / svrun / uvmrun printed."""
+    out = {}
+    for line in lines:
+        m = re.match(r"== \w+: simulating \(log: (.+)\)$", line)
+        if m:
+            out["log"], out["cov"] = m.group(1), re.sub(r"\.log$", "", m.group(1)) + "_cov_report.txt"
+        m = re.match(r"Waveform: (.+?)(   \(open it: .*\))?$", line)
+        if m:
+            out["wave"] = m.group(1)
+    return out
 
 
 class Job:
@@ -827,7 +894,7 @@ def parse_vcd(path):
                 tl, vl = changes[vid]
                 if not vl or vl[-1] != tok[1:] or tl[-1] != t:
                     tl.append(t); vl.append(tok[1:])
-        elif c in "01xXzZuU-":
+        elif c in "01xXzZuUwWlLhH-":
             vid = tok[1:]
             if vid in changes:
                 tl, vl = changes[vid]
@@ -1096,8 +1163,33 @@ def vcd_value_at(times, values, t):
 RADIX_NAMES = {"hex": "Hex", "dec": "Unsigned decimal", "sdec": "Signed decimal", "bin": "Binary"}
 
 
+def assertion_rows(wave):
+    """rows.json of a waveform that 'svrun -a' wrote (<name>_assert.vcd), or None."""
+    wave = Path(wave)
+    if not wave.name.endswith("_assert.vcd"):
+        return None
+    rows = wave.parent / ("svrun_" + wave.name[:-len("_assert.vcd")]) / "assert" / "rows.json"
+    return rows if rows.is_file() else None
+
+
+def assertion_signals(wave, signals):
+    """The signals of an assertion waveform, property by property: the signals it uses, then its result. [] if it is none."""
+    rows = assertion_rows(wave)
+    try:
+        groups = json.loads(rows.read_text(encoding="utf-8")) if rows else []
+    except (OSError, ValueError):
+        return []
+    known = {}
+    for s in signals:
+        known.setdefault(re.sub(r"\[.*", "", s["name"]), s)
+    names = [".".join(p) for g in groups for p in g["signals"] + [g["row"]]]
+    return [known[n] for n in names if n in known]
+
+
 def fmt_vcd_value(v, width, radix="hex"):
     """A bus value as text: hex (default), unsigned / signed decimal or binary."""
+    if width == 1 and v in ("-", "l"):
+        return {"-": "inactive", "l": "FAIL"}[v]
     if width <= 1 or not v:
         return v
     if set(v) <= {"0", "1"}:
@@ -1267,7 +1359,7 @@ def gui():
     state = {"project": None, "flow": None, "run": None, "proc": None, "lines": []}
     q = queue.Queue()
 
-    proj_var = tk.StringVar(value="(no project yet: Browse or New project)")
+    proj_var = tk.StringVar(value="(no project yet: Browse folder, Browse files or New project)")
     flow_var = tk.StringVar(value="")
     kind_var = tk.StringVar(value="")   # Project type (KIND_NAMES text)
     test_var = tk.StringVar()
@@ -1368,20 +1460,21 @@ def gui():
     s_args.pack(fill="x")
     ttk.Label(s_args, text="Arguments").pack(side="left")
     ttk.Entry(s_args, textvariable=args_var, width=40).pack(side="left", padx=6)
-    ttk.Label(s_args, text="optional, e.g. +UVM_TESTNAME=my_test  --waves  --cov", foreground="#555555").pack(side="left")
+    ttk.Label(s_args, text="optional, e.g. +UVM_TESTNAME=my_test  --waves  --cov  --assertions", foreground="#555555").pack(side="left")
     srow2 = ttk.Frame(s_run)          # Compile / Simulate / Lint
     srow2.pack(fill="x", pady=(6, 0))
     s_res_row = ttk.Frame(s_res)
     s_res_row.pack(fill="x")
     ttk.Label(single, foreground="#555555", justify="left", padding=(4, 4, 0, 0), text=(
-        "Choose the testbench file (initial with $display, or the UVM top). Several files: use the terminal, "
-        "e.g.  svrun counter.sv counter_tb.sv")).pack(anchor="w")
+        "Choose the testbench file (initial with $display, or the UVM top). Several files: Ctrl+click them in "
+        "'Choose file'. A whole folder: Project tab, 'Browse folder'.")).pack(anchor="w")
 
     top = ttk.Frame(ptab)
     top.pack(fill="x", padx=4)
     ttk.Label(top, text="Project").pack(side="left")
     ttk.Entry(top, textvariable=proj_var, state="readonly").pack(side="left", fill="x", expand=True, padx=6)
-    ttk.Button(top, text="Browse", command=lambda: browse()).pack(side="left")
+    ttk.Button(top, text="Browse folder", command=lambda: browse_folder()).pack(side="left")
+    ttk.Button(top, text="Browse files", command=lambda: browse()).pack(side="left", padx=(4, 0))
     recent_btn = ttk.Menubutton(top, text="Recent")
     recent_menu = tk.Menu(recent_btn, tearoff=0)
     recent_btn.configure(menu=recent_menu)
@@ -1959,8 +2052,7 @@ def gui():
         NAME_W, VAL_W, ROW_H, TOP_H = px(210), px(90), px(26), px(26)
         for text, cmd in (("Open VCD...", lambda: wv_open()), ("Zoom in", lambda: wv_zoom(2.0)),
                           ("Zoom out", lambda: wv_zoom(0.5)), ("Fit", lambda: wv_fit()),
-                          ("Open in Surfer", lambda: wv["path"] and subprocess.Popen(
-                              [str(SURFER), str(wv["path"])], cwd=str(Path(wv["path"]).parent), env=ENV))):
+                          ("Open in Surfer", lambda: wv["path"] and open_surfer(wv["path"]))):
             ttk.Button(wbar, text=text, command=cmd).pack(side="left", padx=2)
         ttk.Label(wbar, textvariable=wv_file).pack(side="left", padx=8)
         wbar2 = ttk.Frame(wv_f)
@@ -2163,11 +2255,14 @@ def gui():
             m = re.match(r"(\d+)\s*([munpf]?s)", d["timescale"])
             mult = {"s": 1e12, "ms": 1e9, "us": 1e6, "ns": 1e3, "ps": 1.0, "fs": 1e-3}
             wv["unit_ps"] = int(m.group(1)) * mult.get(m.group(2), 1.0) if m else 1.0
-            keep = [s["name"] for s in wv["shown"]] if wv["path"] == path else []
+            grouped = assertion_signals(path, d["signals"])
+            keep = [s["name"] for s in wv["shown"]] if wv["path"] == path and not grouped else []
             wv.update(data=d, path=path, cursor=None, sel=None, marker=None)
             sigs = d["signals"]
-            saved = None if keep else wv_read_list(sigs)
-            if keep:
+            saved = None if keep or grouped else wv_read_list(sigs)
+            if grouped:
+                wv["shown"] = grouped
+            elif keep:
                 wv["shown"] = [s for s in sigs if s["name"] in keep]
             elif saved:
                 wv["shown"] = saved
@@ -2281,8 +2376,12 @@ def gui():
                         xa, xb = x0 + (ta - t0) * scale, x0 + (tb - t0) * scale
                         v = vals[k]
                         if s["width"] == 1:
-                            if v == "1":
+                            if v in ("1", "h"):
                                 c.create_line(xa, yh, xb, yh, fill="#1a7f37", width=2)
+                            elif v == "l":           # svrun -a: a failed assertion
+                                c.create_line(xa, yl, xb, yl, fill="#c62828", width=2)
+                            elif v == "-":           # svrun -a: the assertion is inactive
+                                c.create_line(xa, ym, xb, ym, fill="#1d4ed8", width=2)
                             elif v == "0":
                                 c.create_line(xa, yl, xb, yl, fill="#1a7f37", width=2)
                             else:
@@ -2466,14 +2565,14 @@ def gui():
                 info("This project has no Makefile yet.\nSave your Makefile in sim/ (or in the project folder): "
                      "the Run buttons and the test list appear by themselves.")
             else:
-                info("Choose a project first (Browse or New project).")
+                info("Choose a project first (Browse folder, Browse files or New project).")
             return False
         return True
 
     def need_folder():
         """Writing files needs only a project folder (a Makefile is not needed yet)."""
         if not state["project"]:
-            info("Choose a project first (Browse or New project).")
+            info("Choose a project first (Browse folder, Browse files or New project).")
             return False
         return True
 
@@ -2575,7 +2674,31 @@ def gui():
             pass
         root.after(100, pump)
 
+    def clean_files():
+        """A folder without a Makefile: delete what vrun, svrun and uvmrun made in it."""
+        proj = state["project"]
+        stems = sorted({re.sub(r"\.build\.txt$", "", p.name).split("run_", 1)[1] for t in ("svrun_*", "vrun_*") for p in proj.glob(t)})
+        items = [p for n in stems for p in single_outputs(proj / (n + ".sv")) if p.suffix.lower() not in HDL_EXTS]
+        items = list(dict.fromkeys(items))
+        if not items:
+            P.clear_all()
+            info("No generated files in\n{}\n(nothing to delete). All result tabs were cleared.".format(proj))
+        elif messagebox.askyesno("Clean project", "Delete these generated files in\n{}?\n\n{}\n\nYour source files are NOT touched.".format(
+                proj, "\n".join("  " + p.name + ("/" if p.is_dir() else "") for p in items)), parent=root, default="no"):
+            for p in items:
+                if p.is_dir():
+                    shutil.rmtree(p, ignore_errors=True)
+                else:
+                    p.unlink()
+            P.clear_all()
+            state["files_out"] = {}
+            P.out.insert("end", "Cleaned: {}\n".format(", ".join(p.name for p in items)), "cmd")
+
     def clean_project():
+        if state["project"] and not state["run"]:
+            if not busy():
+                clean_files()
+            return
         if not need_project() or busy():
             return
         ok = messagebox.askyesno(
@@ -2607,7 +2730,7 @@ def gui():
                  d / (n + ".coverage.dat"), d / (n + "_cov_report.txt"), d / (n + "_cov_annot"),
                  d / (n + "_cov_html"), d / ("vrun_" + n)]
         if any((d / (t + n)).is_dir() for t in ("svrun_", "vrun_")):
-            cands.append(d / (n + ".vcd"))                   # the waveform that -w writes
+            cands += [d / (n + e) for e in (".vcd", "_assert.vcd", "_assert.view.sucl", "_assert.view.gtkw")]   # written by -w and -a
         try:
             m = re.search(r'\$dumpfile\s*\(\s*"([^"]+)"', f.read_text(errors="replace"))
         except OSError:
@@ -2662,6 +2785,17 @@ def gui():
     root.bind_all("<Control-f>", focus_find)
 
     # ---- files and viewers
+    def open_surfer(path):
+        """Surfer; a waveform of 'svrun -a' opens with its groups (one for each property) and colours."""
+        path = Path(path)
+        rows = assertion_rows(path)
+        if rows:
+            cmd = [str(BUNDLE / "ucrt64" / "bin" / "python3.exe"), str(BUNDLE / "opt" / "ovf_cov" / "ovf_wave.py"), "view", path.name,
+                   "--rows", str(rows), "--log", path.name[:-len("_assert.vcd")] + ".log"]
+            subprocess.Popen(cmd, cwd=str(path.parent), env=ENV, creationflags=NO_WINDOW)
+        else:
+            subprocess.Popen([str(SURFER), str(path)], cwd=str(path.parent), env=ENV)
+
     def open_with(program, path):
         where = state["run"] or state["project"] or Path(path).parent
         subprocess.Popen([str(program), str(path)], cwd=str(where), env=ENV)
@@ -2716,7 +2850,7 @@ def gui():
                 "uvm": "UVM flow: design files .v or .sv in rtl/; testbench files .sv in tb/.",
                 "basic": "Basic flow: design files .v or .sv in rtl/; testbench files .sv in tb/.",
                 "make": "Your Makefile: add the new file to the Makefile's file list too.",
-                "none": "No Makefile yet: list your files in the Makefile when you write it."}[state["flow"]]
+                "none": "No Makefile: the new file is compiled together with the other files of the folder."}[state["flow"]]
         ttk.Label(fr, text=rule, foreground="#555555").grid(row=6, column=0, columnspan=3, sticky="w", pady=(4, 0))
         err = ttk.Label(fr, text="", foreground="#c62828")
         err.grid(row=7, column=0, columnspan=3, sticky="w")
@@ -3095,7 +3229,7 @@ def gui():
         state["src_stamp"] = sources_stamp()
         ex_add_text.set("Add files")
         if not state["project"]:
-            ex_tree.insert("", "end", text="No project yet: Browse or New project", tags=("missing",))
+            ex_tree.insert("", "end", text="No project yet: Browse folder, Browse files or New project", tags=("missing",))
             return
         proj = state["project"]
         rtl, tb = source_sets()
@@ -3447,9 +3581,12 @@ def gui():
         button(write_row, "Edit Makefile", edit_makefile)
         if flow == "none":
             opts_row.pack(fill="x")
-            ttk.Label(opts_row, foreground="#b26a00", text=(
-                "No Makefile yet. Save your Makefile in sim/ (or in the project folder): the Run buttons and the "
-                "test list appear here by themselves.")).pack(side="left")
+            if run_sources():
+                build_file_rows()
+            else:
+                ttk.Label(opts_row, foreground="#b26a00", text=(
+                    "No .v or .sv file in this folder yet. Click New file or Add files (or save a Makefile in sim/): "
+                    "the Run buttons appear here by themselves.")).pack(side="left")
             return
         opts_row.pack(fill="x")
         btn_row.pack(fill="x", pady=4)
@@ -3563,6 +3700,132 @@ def gui():
                 "TB ?= $(wildcard ../tb/*.sv ../tb/*.v) )").format(", ".join(skipped))).pack(side="left", padx=8)
         else:
             ttk.Label(res_btn_row, text=hint, foreground="#555555").pack(side="left", padx=8)
+
+    # ---- a folder without a Makefile: its files are run directly with vrun / svrun / uvmrun
+    AUTO, FROM_CODE = "(automatic)", "(named in the code)"
+    ftop_var, ftest_var = tk.StringVar(value=AUTO), tk.StringVar()
+    fargs_var, fcov_var, fsva_var = tk.StringVar(), tk.BooleanVar(value=False), tk.BooleanVar(value=False)
+
+    def run_sources():
+        """The files that Compile and Simulate use: the files chosen with 'Browse files', else all of the folder."""
+        files = [Path(f) for f in state.get("files") or [] if Path(f).is_file()]
+        if not files:
+            rtl, tb = source_sets()
+            files = rtl + [f for f in tb if f not in rtl]
+        return files if any(f.suffix.lower() in HDL_EXTS for f in files) else []
+
+    def files_run(step=""):
+        files, kind = run_sources(), state.get("kind") or "sv"
+        if not files:
+            info("No .v or .sv file in\n{}".format(state["project"]))
+            return
+        if " " in str(state["project"]):
+            warn("The path has a space:\n{}\nMove the files to a folder without spaces.".format(state["project"]))
+            return
+        seed = seed_var.get().strip()
+        if step == "" and kind != "design" and seed and not re.match(r"^[1-9]\d{0,8}$", seed):
+            info("Seed: a number from 1 to 999999999 (or empty).")
+            return
+        top, test = ftop_var.get(), ftest_var.get().strip()
+        cmd = files_command(state["project"], kind, files, chosen=bool(state.get("files")), step=step, waves=waves_var.get(),
+                            cov=fcov_var.get(), sva=fsva_var.get(), top="" if top == AUTO else top, seed=seed,
+                            test="" if test == FROM_CODE else test, verbosity=verb_var.get().strip(), extra=fargs_var.get())
+        if cmd.startswith("uvmrun") and step != "lint":
+            P.out.insert("end", "\nUVM: the first compile takes up to a minute, longer without the quick build. Later runs reuse it.\n", "warn")
+
+        def results(rc):
+            if step:
+                return
+            made = state["files_out"] = files_outputs(state["lines"])
+            if "log" in made:
+                P.show_text("log", state["project"] / made["log"], select=False)
+            if " -C" in cmd and "cov" in made:
+                P.show_coverage(state["project"] / made["cov"], select=False)
+            if "wave" in made:
+                P.wv_load(state["project"] / made["wave"], select=False)
+        run("", shell=cmd, where=state["project"], done=results, panel=P)
+
+    def files_wave():
+        made = state.get("files_out", {}).get("wave")
+        f = state["project"] / made if made else newest_file(state["project"], ["*.vcd", "*.fst"])
+        if f and f.is_file():
+            P.wv_load(f)
+        else:
+            info("No waveform yet. Tick 'Save waveform' or 'Assertions', then click Simulate.")
+
+    def files_show(what):
+        made = state.get("files_out", {}).get(what)
+        f = state["project"] / made if made else newest_file(state["project"], ["*.log"] if what == "log" else ["*_cov_report.txt"])
+        if not f or not f.is_file():
+            info("Click Simulate first." if what == "log" else "No coverage yet. Tick 'Coverage', then click Simulate.")
+        elif what == "log":
+            P.show_text("log", f)
+        else:
+            P.show_coverage(f)
+
+    def build_file_rows():
+        files, kind = run_sources(), state.get("kind") or "sv"
+        src = [f for f in files if f.suffix.lower() in HDL_EXTS]
+        btn_row.pack(fill="x", pady=4)
+        des_row.pack(fill="x", pady=(0, 4), after=btn_row)
+        res_btn_row.pack(fill="x", pady=4)
+        mods = {n: m for n, m in state.get("mods", {}).items() if m["file"] in {str(f) for f in src}}
+        roots = module_roots(mods, list(mods))
+        tops = [AUTO] + roots + sorted(n for n in mods if n not in roots)
+        if ftop_var.get() not in tops:
+            ftop_var.set(AUTO)
+        ttk.Label(opts_row, text="Top").pack(side="left")
+        ttk.Combobox(opts_row, textvariable=ftop_var, values=tops, width=16, state="readonly").pack(side="left", padx=4)
+        if kind == "uvm":
+            tests, named = uvm_tests(src)
+            tests = ([FROM_CODE] if named else []) + tests
+            if ftest_var.get() not in tests:
+                ftest_var.set(tests[0] if tests else "")
+            ttk.Label(opts_row, text="Test").pack(side="left")
+            ttk.Combobox(opts_row, textvariable=ftest_var, values=tests, width=22).pack(side="left", padx=4)
+            ttk.Label(opts_row, text="Verbosity").pack(side="left")
+            ttk.Combobox(opts_row, textvariable=verb_var, width=12, state="readonly",
+                         values=["UVM_LOW", "UVM_MEDIUM", "UVM_HIGH"]).pack(side="left", padx=4)
+        if kind != "design":
+            ttk.Label(opts_row, text="Seed").pack(side="left")
+            ttk.Entry(opts_row, textvariable=seed_var, width=7).pack(side="left", padx=4)
+        ttk.Label(opts_row, text="Arguments").pack(side="left")
+        ttk.Entry(opts_row, textvariable=fargs_var, width=16).pack(side="left", padx=4)
+        button(btn_row, "Compile", lambda: files_run("compile"))
+        button(btn_row, "Simulate", files_run)
+        button(btn_row, "Waveform", files_wave)
+        ttk.Checkbutton(btn_row, text="Save waveform", variable=waves_var).pack(side="left", padx=(12, 4))
+        if kind != "design":            # assertions and coverage have their own builds: one of them at a time
+            ttk.Checkbutton(btn_row, text="Coverage", variable=fcov_var, command=lambda: fcov_var.get() and fsva_var.set(False)
+                            ).pack(side="left", padx=4)
+            ttk.Checkbutton(btn_row, text="Assertions (PASS / FAIL / INACTIVE in the waveform)", variable=fsva_var,
+                            command=lambda: fsva_var.get() and fcov_var.set(False)).pack(side="left", padx=4)
+        button(des_row, "Lint", lambda: files_run("lint"))
+        if state.get("files"):
+            text = "Runs only: " + ", ".join(f.name for f in src[:4]) + (" + {} more".format(len(src) - 4) if len(src) > 4 else "")
+            button(des_row, "Use all files", lambda: choose_files(None))
+        else:
+            text = "Runs all {} file{} of the folder. Only some of them: Browse files.".format(len(src), "" if len(src) == 1 else "s")
+            if len(roots) > 1 and ftop_var.get() == AUTO:
+                text += "  {} top modules found: choose one in 'Top' if they do not belong together.".format(len(roots))
+        ttk.Label(des_row, text=text, foreground="#555555").pack(side="left", padx=8)
+        if kind != "design":
+            button(res_btn_row, "Coverage", lambda: files_show("cov"))
+        button(res_btn_row, "Open log", lambda: files_show("log"))
+        ttk.Label(res_btn_row, text="(results open in the tabs below)", foreground="#555555").pack(side="left", padx=8)
+
+    def files_type():
+        """Project type of a folder without a Makefile, from its files."""
+        src = [f for f in run_sources() if f.suffix.lower() in HDL_EXTS]
+        return {"Verilog": "design", "SystemVerilog": "sv", "UVM": "uvm"}[files_kind(src)] if src else "sv"
+
+    def choose_files(files):
+        """Compile and run only these files of the open folder (None: all)."""
+        state.update(files=files, files_out={}, proc_status={})
+        state["kind"] = files_type()
+        kind_var.set(KIND_NAMES[state["kind"]])
+        build_rows()
+        fit_top()
 
     def yosys_steps(rd, synth=True):
         """Synthesize / Schematic / Gate schematic / FSM diagram for a project whose Makefile has no such steps:
@@ -3714,29 +3977,27 @@ def gui():
         except OSError:
             return None
 
-    def set_project(path, quiet=False):
-        """Open a project. A folder without a Makefile opens too (flow 'none'): files and folders can be
-        added, and the Run buttons appear as soon as a Makefile is saved in sim/ or the folder."""
+    def set_project(path, quiet=False, files=None):
+        """Open a project. A folder without a Makefile opens too (flow 'none'): its files are run with
+        vrun / svrun / uvmrun. files: run only these files, also when the folder has a Makefile."""
         chosen = Path(path)
-        flow, run_dir = detect(chosen)
+        flow, run_dir = (None, None) if files else detect(chosen)
         if not flow:
             if not chosen.is_dir():
                 warn("Folder not found:\n{}".format(chosen))
                 return
             flow = "none"
             path = chosen
-            if not quiet:
-                info("No Makefile in\n{}\n(looked in sim/, simdir/ and the folder itself).\n\nThe project is open: "
-                     "add folders and files; save your Makefile in sim/ and the Run buttons and tests appear."
-                     .format(chosen))
         else:
             # a chosen sim/ or simdir/ folder: the project is the folder above it
             path = run_dir.parent if Path(run_dir) == chosen else chosen
         state.update(project=Path(path), flow=flow, run=run_dir, chosen=chosen, mk_mtime=mk_stamp(run_dir),
-                     proc_status={}, proc_active=None)
+                     proc_status={}, proc_active=None, files=files, files_out={})
         saved = load_settings().get("types", {}).get(str(Path(path)))
         fixed = flow in ("design", "sv", "uvm", "basic")    # the bundled Makefiles decide the type
         state["kind"] = guess_kind(flow, run_dir) if fixed or saved not in KIND_NAMES else saved
+        if flow == "none" and (files or saved not in KIND_NAMES):
+            state["kind"] = files_type()
         kind_var.set(KIND_NAMES[state["kind"]])
         proj_var.set(str(path))
         show_flow()
@@ -3752,7 +4013,7 @@ def gui():
         """Project type chosen by the user: Design / SV testbench / UVM testbench."""
         if not state["project"]:
             kind_var.set("")
-            info("Choose a project first (Browse or New project).")
+            info("Choose a project first (Browse folder, Browse files or New project).")
             return
         kind = next(k for k, v in KIND_NAMES.items() if v == kind_var.get())
         if state["flow"] in ("design", "sv", "uvm", "basic") and kind != guess_kind(state["flow"], state["run"]):
@@ -3815,7 +4076,7 @@ def gui():
         ttk.Label(fr, justify="left", text=(
             "Quick start\n"
             "  Single file tab: New file (or Choose file) -> Compile -> Simulate -> Waveform.\n"
-            "  Project tab: New project (or Browse / Recent) -> Add files -> check the top modules ->\n"
+            "  Project tab: New project (or Browse folder / Browse files / Recent) -> Add files -> check the top modules ->\n"
             "  Compile, Simulate, Lint, Synthesize ... (buttons, or double-click under Processes).\n\n"
             "Tips\n"
             "  Double-click an underlined file:line in the Console, Log or Report: gvim opens at that line.\n"
@@ -3850,12 +4111,15 @@ def gui():
                     refresh_single()
             elif state["project"] and not state.get("running") and not state["proc"]:
                 rd = state["run"]
-                if rd and mk_stamp(rd) != state.get("mk_mtime") or not rd and detect(state["chosen"])[0]:
+                if rd and mk_stamp(rd) != state.get("mk_mtime") or not rd and not state.get("files") and detect(state["chosen"])[0]:
                     refresh_makefile()
                 elif sources_stamp() != state.get("src_stamp"):
                     # a source file was saved, added or deleted: modules and hierarchy may have changed
                     refresh_explorer()
-                    if state["flow"] == "design":
+                    if state["flow"] == "none" and str(state["project"]) not in load_settings().get("types", {}):
+                        state["kind"] = files_type()
+                        kind_var.set(KIND_NAMES[state["kind"]])
+                    if state["flow"] in ("design", "none"):
                         build_rows()
                         fit_top()
         except Exception as exc:        # never stop watching because of one bad read
@@ -3894,17 +4158,43 @@ def gui():
             "" if flow != "none" else " - no Makefile now"), "cmd")
         P.out.see("end")
 
+    def browse_folder():
+        """Any folder: with a Makefile its targets are used, without one its files are run directly."""
+        d = filedialog.askdirectory(parent=root, title="Open a folder (with or without a Makefile)", mustexist=True,
+                                    initialdir=str(state["project"] or Path(ENV["HOME"])))
+        if d:
+            open_picked([d])
+
     def browse():
-        start = state["run"] or state["project"] or Path(ENV["HOME"])
-        f = filedialog.askopenfilename(
-            parent=root, title="Open a project: click its Makefile (in sim/), or any file in the project folder",
-            initialdir=str(start), filetypes=[("Makefile", "Makefile* makefile* *.mk"), ("All files", "*.*")])
-        if f:
-            d = Path(f).parent
-            # a file picked in rtl/, tb/ ...: the project is the folder above, when that one has the Makefile
-            if not detect(d)[0] and detect(d.parent)[0]:
-                d = d.parent
-            set_project(str(d))
+        """A Makefile (its project opens) or .sv / .v files (exactly these are run)."""
+        picked = filedialog.askopenfilenames(
+            parent=root, title="Open .sv / .v files (Ctrl+click: several) or a Makefile",
+            initialdir=str(state["run"] or state["project"] or Path(ENV["HOME"])),
+            filetypes=[("Verilog, SystemVerilog, Makefile", "*.sv *.v *.svh *.vh Makefile* makefile* *.mk"), ("All files", "*.*")])
+        if picked:
+            open_picked(list(picked))
+
+    def open_picked(picked):
+        """Open what was chosen in Browse: one folder, a Makefile, or source files."""
+        if busy():
+            return
+        picked = [Path(p) for p in picked]
+        if picked[0].is_dir():
+            set_project(str(picked[0]))
+            return
+        d = picked[0].parent
+        # a file picked in rtl/, tb/ ...: the project is the folder above, when that one has the Makefile
+        made = next((p for p in (d, d.parent) if detect(p)[0]), None)
+        src = [str(p) for p in picked if p.suffix.lower() in HDL_EXTS]
+        if made and src:
+            names = ", ".join(Path(f).name for f in src[:4]) + (" ..." if len(src) > 4 else "")
+            if not messagebox.askyesno("OSS Flow", "This project has a Makefile:\n{}\n\nYes: open the project and use its Makefile.\n"
+                                       "No: run only {}.".format(detect(made)[1] / "Makefile", names), parent=root):
+                made = None
+        if made:
+            set_project(str(made))
+        else:
+            set_project(str(d), files=src or None)
 
     def create_project(parent, choice, name, folders_text="", hdl="verilog"):
         """Make the project; returns '' or the reason it was not made."""
@@ -4070,6 +4360,138 @@ def gui():
                   "$b.Save('{4}'); $g.Dispose(); $b.Dispose()").format(x, y, wd, ht, str(Path(folder) / (name + ".png")))
             subprocess.run(["powershell", "-NoProfile", "-Command", ps], creationflags=NO_WINDOW)
 
+        def files_check(folder):
+            """OSSFLOW_GUI_SMOKE_FILES=<new folder>: Browse on folders and files without a Makefile, with real button clicks."""
+            work, bad = Path(folder), []
+            if not state.get("pump_started"):
+                state["pump_started"] = True
+                root.after(100, pump)
+
+            def check(name, ok, seen=""):
+                print("  {:<62} {}  {}".format(name, "PASS" if ok else "FAIL", seen), flush=True)
+                if not ok:
+                    bad.append(name)
+
+            def widgets():
+                return [w for f in (opts_row, btn_row, des_row, res_btn_row) if f.winfo_ismapped() for w in f.winfo_children()]
+
+            def click(text):
+                next(w for w in widgets() if hasattr(w, "invoke") and w.cget("text").startswith(text)).invoke()
+                t_end = time.time() + 400
+                while (state.get("running") or state["proc"]) and time.time() < t_end:
+                    root.update()
+                    time.sleep(0.03)
+                root.update()
+                return cmd_var.get().split("   (in")[0].replace("Command used: ", "")
+
+            def buttons():
+                root.update()
+                return [w.cget("text") for w in widgets() if hasattr(w, "invoke")]
+            text = lambda: P.out.get("1.0", "end")
+            asked = []
+            real_ask = messagebox.askyesno
+
+            def answer(yes):
+                messagebox.askyesno = lambda title, msg, **k: (asked.append(msg), yes)[1]
+
+            one = work / "one"
+            shutil.copytree(EXAMPLES / "sv_project", work / "with_make")
+            for sub in ("rtl", "sva", "tb"):
+                shutil.copytree(EXAMPLES / "sv_project" / sub, work / "no_make" / sub)
+            one.mkdir()
+            (one / "a.sv").write_text("module a; logic clk = 0, x = 0; always #5 clk = ~clk; always @(posedge clk) x <= ~x;\n"
+                                      "  p_bad: assert property (@(posedge clk) x |=> x);\n  p_good: assert property (@(posedge clk) x |=> !x);\n"
+                                      "  initial begin #60 $display(\"file a\"); $finish; end\nendmodule\n", newline="\n")
+            (one / "b.sv").write_text("module b; initial begin $display(\"file b\"); $finish; end\nendmodule\n", newline="\n")
+            (work / "empty").mkdir()
+            (work / "plain").mkdir()
+            (work / "plain" / "t.v").write_text("module t; reg r; initial begin r = 1; #5 $display(\"plain verilog\"); $finish; end\nendmodule\n", newline="\n")
+
+            open_picked([str(work / "empty")])
+            check("empty folder: opens, no Run buttons, says what to do", state["project"] == work / "empty" and "Simulate" not in buttons())
+            (work / "empty" / "new.sv").write_text("module n; endmodule\n")
+            watch_makefile()
+            check("empty folder: a file was saved, Run buttons appear", "Simulate" in buttons())
+
+            open_picked([str(one / "b.sv")])
+            check("one file: only this file is run", click("Simulate") == "svrun b.sv --seed 1" and "file b" in text() and "file a" not in text(), cmd_var.get())
+            check("one file: DONE, log in the Log tab", status_var.get().startswith("DONE") and "b.log" in P.viewers["log"]["var"].get(), status_var.get())
+            click("Use all files")
+            check("'Use all files': the folder is used again", not state["files"] and "svrun . -c" in click("Compile"), cmd_var.get())
+
+            open_picked([str(one / "a.sv")])
+            fsva_var.set(True)
+            cmd = click("Simulate")
+            fsva_var.set(False)
+            shown = [(s["name"].split(".")[-1], set(P.wv["data"]["changes"][s["id"]][1])) for s in P.wv["shown"]] if P.wv["data"] else []
+            check("assertions: signals and result of each property in the tab", [n for n, _ in shown] == ["clk", "x", "p_bad", "clk", "x", "p_good"],
+                  "{} {}".format(cmd, [n for n, _ in shown]))
+            check("assertions: FAIL is low, PASS is high, INACTIVE in the middle", bool(shown) and shown[2][1] == {"-", "l"} and shown[5][1] == {"-", "1"})
+            P.wv_draw()
+            colours = {P.wcanvas.itemcget(i, "fill") for i in P.wcanvas.find_all() if P.wcanvas.type(i) == "line"}
+            check("assertions: red, green and blue lines are drawn", {"#c62828", "#1a7f37", "#1d4ed8"} <= colours)
+            check("assertions: the badge says it failed", status_var.get().startswith("FAILED"), status_var.get())
+
+            open_picked([str(work / "no_make")])
+            waves_var.set(True)
+            fcov_var.set(True)
+            cmd = click("Simulate")
+            waves_var.set(False)
+            fcov_var.set(False)
+            check("folder rtl/ sva/ tb/: all files are run", "TEST PASSED" in text() and status_var.get().startswith("DONE"), cmd)
+            check("folder: waveform and coverage in the tabs", bool(P.wv["shown"]) and bool(P.cov_tree.get_children()), P.cov_src.get()[:50])
+            check("folder: Lint", click("Lint").startswith("svrun rtl sva tb -l"), status_var.get())
+            answer(True)
+            clean_current()
+            messagebox.askyesno = real_ask
+            left = sorted(p.relative_to(work / "no_make").as_posix() for p in (work / "no_make").rglob("*") if p.is_file())
+            check("Clean: only the source files are left", left == ["rtl/alu.sv", "sva/alu_sva.sv", "tb/alu_tb_pkg.sv", "tb/tb_top.sv"], left if len(left) < 9 else len(left))
+
+            open_picked([str(work / "plain" / "t.v")])
+            check("Verilog file: vrun", click("Simulate") == "vrun t.v" and "plain verilog" in text(), cmd_var.get())
+
+            made = work / "with_make"
+            open_picked([str(made)])
+            check("folder with a Makefile: as before", state["flow"] == "sv" and "Regression" in buttons(), state["flow"])
+            open_picked([str(made / "sim" / "Makefile")])
+            check("Makefile chosen: as before", state["flow"] == "sv" and state["project"] == made)
+            answer(True)
+            open_picked([str(made / "rtl" / "alu.sv")])
+            check("file of a Makefile project, Yes: the Makefile is used", state["flow"] == "sv" and state["project"] == made)
+            answer(False)
+            open_picked([str(made / "rtl" / "alu.sv")])
+            messagebox.askyesno = real_ask
+            watch_makefile()
+            check("file of a Makefile project, No: only this file", state["flow"] == "none" and click("Lint") == "svrun alu.sv -l", cmd_var.get())
+            real = filedialog.askdirectory, filedialog.askopenfilenames
+            offered = []
+            filedialog.askdirectory = lambda **k: str(work / "no_make")
+            filedialog.askopenfilenames = lambda **k: (offered.append(k["filetypes"][0][1]), (str(one / "a.sv"), str(one / "b.sv")))[1]
+            top_btns = {w.cget("text"): w for w in top.winfo_children() if isinstance(w, ttk.Button)}
+            top_btns["Browse folder"].invoke()
+            check("button 'Browse folder' opens the chosen folder", state["project"] == work / "no_make" and "Simulate" in buttons())
+            top_btns["Browse files"].invoke()
+            check("button 'Browse files' shows .sv/.v files and takes several", state["files"] == [str(one / "a.sv"), str(one / "b.sv")]
+                  and "*.sv" in offered[0] and "Makefile*" in offered[0] and "Simulate" in buttons(), offered)
+            filedialog.askdirectory, filedialog.askopenfilenames = real
+            check("the question was asked twice", len([m for m in asked if "has a Makefile" in m]) == 2)
+            if os.environ.get("OSSFLOW_GUI_SMOKE_UVM"):
+                for sub in ("rtl", "tb"):
+                    shutil.copytree(EXAMPLES / "uvm_project" / sub, work / "uvm" / sub)
+                open_picked([str(work / "uvm")])
+                ftest_var.set("alu_random_test")
+                cmd = click("Simulate")
+                check("UVM folder: the chosen test runs", cmd.startswith("uvmrun rtl tb") and "-t alu_random_test" in cmd
+                      and "Running test alu_random_test" in text() and status_var.get().startswith("DONE"), cmd + " | " + status_var.get())
+            print("BROWSE CHECK {}".format("FAILED: " + "; ".join(bad) if bad else "PASSED"))
+            if bad:
+                print(text()[-3000:])
+
+        if not os.environ.get("OSSFLOW_GUI_SMOKE_SHOT"):
+            root.geometry("+{}+0".format(root.winfo_screenwidth() + 200))      # beside the screen: it does not disturb
+            root.update()
+        if os.environ.get("OSSFLOW_GUI_SMOKE_FILES"):
+            files_check(os.environ["OSSFLOW_GUI_SMOKE_FILES"])
         for d in os.environ["OSSFLOW_GUI_SMOKE"].split(";"):
             if d:
                 set_project(d)
@@ -4365,6 +4787,26 @@ def selftest(workdir, with_uvm):
     check("stop: make and its child ended", proc.poll() is not None and sleeps() - base == 0,
           "left: {}".format(sleeps() - base))
     job.close()
+    # a folder without a Makefile (Browse folder / Browse files): the command the buttons use
+    nm = work / "no_make"
+    for sub in ("rtl", "sva", "tb"):
+        shutil.copytree(EXAMPLES / "sv_project" / sub, nm / sub)
+    (nm / "inc").mkdir()
+    (nm / "inc" / "d.svh").write_text("\n")
+    src = hdl_files(nm)
+    check("no Makefile: command for the whole folder", files_command(nm, "sv", src, waves=True, cov=True, seed="3")
+          == "svrun rtl sva tb -I inc -w -C --seed 3", files_command(nm, "sv", src, waves=True, cov=True, seed="3"))
+    check("no Makefile: command for chosen files", files_command(nm / "tb", "sv", [nm / "tb" / "tb_top.sv", nm / "tb" / "alu_tb_pkg.sv"],
+          chosen=True, step="compile", sva=True, top="tb_top") == "svrun alu_tb_pkg.sv tb_top.sv -c --top tb_top -a")
+    check("no Makefile: UVM tests found", uvm_tests(hdl_files(EXAMPLES / "uvm_project"))[0] != [], uvm_tests(hdl_files(EXAMPLES / "uvm_project")))
+    lines.clear()
+    rc = run_make_shell(nm, files_command(nm, "sv", src, sva=True), collect)
+    made = files_outputs(lines)
+    check("no Makefile: assertions run, files named", rc == 0 and all((nm / made.get(k, "?")).is_file() for k in ("log", "wave")), made)
+    d = parse_vcd(nm / made["wave"])
+    shown = assertion_signals(nm / made["wave"], d["signals"])
+    check("no Makefile: assertion groups for the Waveform tab", len(shown) > 8 and
+          any("1" in d["changes"][s["id"]][1] and "-" in d["changes"][s["id"]][1] for s in shown), len(shown))
     # Single file: svrun / vrun, the same commands the 'Single file' buttons use
     sf = work / "single"
     sf.mkdir()
