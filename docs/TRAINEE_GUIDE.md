@@ -84,7 +84,10 @@ run `make sim` in the terminal, and then open the coverage report from the launc
    - Design: **Compile**, **Simulate**, **Waveform**, **Lint**, **Synthesize**, **Schematic**, **Gate schematic**,
      **FSM diagram**, **Gate-level sim**, **Coverage**, **Full report**. (**Gate-level sim** and **Coverage** are
      there in design projects made with v0.5.0 or later; see A11.)
-   - SV/UVM: **Run test** (Test, Seed, Save waveform), **Regression**, **Waveform**, **Synthesize**.
+   - SV/UVM: **Run test** (Test, Seed, Save waveform), **Assertions**, **Regression**, **Waveform**, **Synthesize**.
+     **Assertions** runs the chosen test and opens the Waveform tab: each property with its signals and its result
+     (PASS green, high; FAIL red, low; INACTIVE blue, middle). The Makefile's own waveform does not have these results.
+     Your own Makefile has the button too, if it uses Verilator.
    - **No Makefile**: the files are run directly with `vrun`, `svrun` or `uvmrun` (the command is shown at the bottom).
      A folder: all its `.sv` / `.v` files, also those in its sub-folders. Chosen files: only these (**Use all files**
      goes back to the folder). Buttons: **Compile**, **Simulate** (compiles what changed), **Waveform**, **Lint**,

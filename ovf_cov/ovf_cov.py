@@ -259,7 +259,7 @@ def log_result(name, log_dir):
     text = path.read_text(encoding="utf-8", errors="replace")
     bad = re.search(r"%Error|\$stop, ignored|TEST FAILED|^\s*FAIL", text, re.M) or any(int(n) for n in re.findall(r"UVM_(?:ERROR|FATAL) :\s*(\d+)", text))
     # the simple template (log next to the Makefile) does not ask for a PASS line: a normal end without an error is enough
-    good = re.search(r"TEST PASSED|^\s*PASS\b" + (r"|Verilog \$finish" if Path(log_dir) == Path(".") else ""), text, re.M)
+    good = re.search(r"TEST PASSED|^\s*PASS\b" + (r"|Verilog \$finish|^- Verilator: end at " if Path(log_dir) == Path(".") else ""), text, re.M)
     return "PASS" if good and not bad else "FAIL"
 
 

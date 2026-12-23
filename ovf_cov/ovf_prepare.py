@@ -293,14 +293,32 @@ def clock_of(spec, code, unit):
     return "" if "[" in found else re.sub(r"\s+", " ", found)        # clk[i] of a generate loop is not known at the end of the module
 
 
+LATER = r"##|\[\s*(\*|=|->)|\|->|\|=>|#-#|#=#|\b(s_)?(until|until_with|nexttime|eventually|always)\b|\b(within|throughout|intersect|first_match)\b"
+
+
+def with_sequences(text, code):
+    """The text with each named sequence of one clock (no arguments, clock or delay in it) written out."""
+    plain = {}
+    for match in re.finditer(r"\bsequence\s+([A-Za-z_]\w*)\s*(\(\s*\)\s*)?;(.*?)\bendsequence\b", code, re.S):
+        body = re.sub(r"\s+", " ", match.group(3)).strip().rstrip(";").strip()
+        good = body and not re.search(LATER + r"|[;@]", body) and plain.get(match.group(1), body) == body
+        plain[match.group(1)] = body if good else ""            # "": not one clock, or two sequences with this name
+    for name in re.findall(r"\bsequence\s+([A-Za-z_]\w*)", code):
+        plain.setdefault(name, "")
+    for _ in range(4):                                          # a sequence may use another one
+        text = re.sub(r"(?<![\w$.'`])([A-Za-z_]\w*)\b(?!\s*\()", lambda m: "({} )".format(plain[m.group(1)]) if plain.get(m.group(1)) else m.group(), text)
+    return text
+
+
 def result_delay(spec, properties, code):
     """When does an implication have its result? (True, clocks after the trigger), (True, None) = not a fixed number,
     (False, None) = no implication. Verilator also counts a pass when some implications were not triggered at all."""
-    later = r"##|\[\s*(\*|=|->)|\|->|\|=>|#-#|#=#|\b(s_)?(until|until_with|nexttime|eventually|always)\b|\b(within|throughout)\b"
     body = strip_clock(spec)[1]
     call = re.fullmatch(r"([A-Za-z_]\w*)\s*(\(.*\))?", body, re.S)
-    if call and call.group(1) in properties:
-        body = strip_clock(properties[call.group(1)][1] or "")[1]
+    if call and properties.get(call.group(1), ((), None))[1]:
+        body = strip_clock(properties[call.group(1)][1])[1]
+        call = re.fullmatch(r"([A-Za-z_]\w*)\s*(\(.*\))?", body, re.S)
+    body = with_sequences(body, code)
     while body.startswith("(") and closing(body, 0) == len(body):
         body = body[1:-1].strip()
     left = antecedent(body)
@@ -311,13 +329,14 @@ def result_delay(spec, properties, code):
     right = body[body.index(left) + len(left):].strip()
     delay, right = 1 if right.startswith("|=>") else 0, right[3:].strip()
     named = set(re.findall(r"\b(?:sequence|property)\s+([A-Za-z_]\w*)", code))
+    uses = lambda text: named & set(re.findall(r"(?<![\w$.'`])[A-Za-z_]\w*", re.sub(r"\s*\.\s*", ".", text)))      # not x.name, a signal
     match = re.match(r"##\s*(\d+)\b", right)
     if match:
         delay, right = delay + int(match.group(1)), right[match.end():]
-    if not re.search(later, right) and not named & set(WORD.findall(right)):
+    if not re.search(LATER, right) and not uses(right):
         return True, delay
     # a condition of one clock with a longer check: Verilator itself counts no pass without the trigger
-    return (False, None) if not re.search(later, left) and not named & set(WORD.findall(left)) else (True, None)
+    return (False, None) if not re.search(LATER, left) and not uses(left) else (True, None)
 
 
 def used_signals(spec, clock, code):

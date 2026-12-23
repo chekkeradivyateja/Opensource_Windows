@@ -109,8 +109,8 @@ They still work, for example `verilator_coverage --report summary coverage.dat`.
 ## Limits compared with VCS/Questa/Verdi
 - No UCDB or VDB database; the reports read Verilator's `.dat` files. Exclusions are not supported.
 - State machines are found only in `case` statements with named states.
-- Assertion results as lines in the waveform (PASS high, FAIL low, INACTIVE in the middle): only with `svrun -a` and `uvmrun -a`,
-  not with the Makefiles.
+- Assertion results as lines in the waveform (PASS high, FAIL low, INACTIVE in the middle): with `svrun -a`, `uvmrun -a`, and
+  `flow assert` for a project with a Makefile. `make waves` does not have them.
 - `get_coverage()` works on a whole covergroup only, not on a single coverpoint or cross.
 
 ## Files in this folder

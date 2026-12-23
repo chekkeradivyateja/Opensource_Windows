@@ -8,9 +8,11 @@ Tests: python3 test_flow_tool.py (next to this file).
 """
 import argparse
 import hashlib
+import glob
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -224,6 +226,9 @@ def parser(name):
         p.add_argument("-t", "--test", metavar="NAME", help="UVM test (same as +UVM_TESTNAME=NAME)")
         p.add_argument("-v", "--verbosity", metavar="LEVEL", help="UVM messages: LOW, MEDIUM, HIGH, FULL, DEBUG")
         p.add_argument("--seed", type=int, metavar="N", help="random seed (default: 1)")
+        p.add_argument("--timescale", metavar="U/P", help="time unit and precision of files without `timescale, e.g. 1ns/1ps")
+        p.add_argument("--cflags", action="append", metavar="=OPTIONS", help="options for the C files, e.g. --cflags=-DFAST")
+        p.add_argument("--verilator", action="append", metavar="=OPTION", help="one more Verilator option, e.g. --verilator=--x-initial-edge")
         p.add_argument("--uvm", action="store_true", help="add the UVM library (automatic if a file uses UVM)")
     return p
 
@@ -289,7 +294,7 @@ def options(name, argv):
     a.shown = " ".join('"%s"' % x if " " in x else x for x in (f.as_posix() for f in a.files))
     a.stem = a.src[0].stem
     a.log = a.stem + ".log"
-    for old in ("cov", "uvm", "assertions"):
+    for old in ("cov", "uvm", "assertions", "timescale", "cflags", "verilator"):
         setattr(a, old, getattr(a, old, False))
     if name == "vrun":
         if a.csrc:
@@ -445,6 +450,7 @@ def verilator_compile(a, build, name, extra, txt):
     if a.assertions:
         src, folders = with_results(a, build.folder, src)
         args = ["-D" + d for d in a.defs] + folders
+    args += a.verilator or []
     src += [f.as_posix() for f in a.csrc] + ([extra.as_posix()] if extra else [])
     if a.top:
         args += ["--top-module", a.top]
@@ -453,6 +459,8 @@ def verilator_compile(a, build, name, extra, txt):
     if a.uvm:
         args += ["--timescale", "1ns/1ps"] + (["+define+UVM_NO_DPI"] if WIN else ["--vpi"])
         src += [] if WIN else [u + "/dpi/uvm_dpi.cc"]
+    elif a.timescale:
+        args += ["--timescale", a.timescale]
     full = build.folder.resolve().as_posix()
     if not use_fast and re.search(r"\s", full):
         raise Stop("the C++ build (GNU make) does not work in a folder with a space in its name: %s\n"
@@ -476,6 +484,7 @@ def verilator_compile(a, build, name, extra, txt):
                "--prefix", "Vsim", "--Mdir", build.folder.as_posix(), "-o", "sim",
                "-MAKEFLAGS", "OPT_FAST=-O1 OPT_SLOW=-O1 OPT_GLOBAL=-O1"]
         cmd += (["--trace"] if a.waves else []) + (["--coverage"] if a.cov or a.assertions else [])
+        cmd += [x for c in a.cflags or [] for x in ("-CFLAGS", c)]
         code = stream(cmd + args + src, log=txt, quiet=True, env=verilator_env())
         record = build.folder / "Vsim__verFiles.dat"
     if code != 0 or not (build.folder / name).is_file():
@@ -593,7 +602,9 @@ def build_and_run(a, name):
     where = Path(program) if icarus else folder / program
     txt = folder / "build.txt" if icarus else Path("svrun_%s.build.txt" % a.stem)
     wave, extra = wave_plan(a, folder) if a.waves else (None, None)
-    key = [name if icarus else "verilator", a.uvm, a.waves, a.assertions, os.environ.get("SVRUN_FAST", "1"), a.top, a.defs, a.inc, [str(f) for f in a.files]]
+    key = [name if icarus else "verilator", a.uvm, a.waves, a.assertions, os.environ.get("SVRUN_FAST", "1"), a.top, a.defs, a.inc, [str(f) for f in a.files]] + ([a.timescale] if a.timescale else []) + (a.cflags or []) + (a.verilator or [])
+    if a.assertions and coverage_page_tool():             # rows made by an older version of the flow are made again
+        key.append(checksum(coverage_page_tool().with_name("ovf_prepare.py")))
     changed = build.changed(key) if where.is_file() else "no program"
     if icarus and changed == "" and build.load().get("program") != checksum(where):
         changed = "the program (another vrun wrote %s)" % program
@@ -683,6 +694,7 @@ FLOW_HELP = """flow - the everyday steps of a project with a Makefile. Start it 
   flow                  show this project: its tests and what you can do
   flow run [TEST]       compile what changed and run one test   (labs: flow run 2)
   flow wave [TEST]      run one test with a waveform and open it
+  flow assert [TEST]    run one test, open the waveform with PASS / FAIL / INACTIVE of every property, print a table
   flow all              run all tests, print PASS / FAIL
   flow cov              run all tests with coverage and print the report
   flow open             open the coverage page in the browser
@@ -693,6 +705,7 @@ FLOW_HELP = """flow - the everyday steps of a project with a Makefile. Start it 
 
   --seed N    random seed (run, wave)          -v LEVEL    UVM messages: LOW, MEDIUM, HIGH (run, wave)
   -n          only show the make commands      NAME=VALUE  passed to make, e.g. PLUSARGS="+N=500"
+  --no-open   assert: do not open the waveform
 """
 
 
@@ -786,6 +799,122 @@ def flow_steps(p, what, test, extra):
     return [[p.need(what)] + extra]
 
 
+def recipe_commands(p, goal):
+    """The shell commands 'make <goal>' would run, each as a list of words. Nothing is run: the Makefile is read with the
+    word make in place of $(MAKE), because make runs such lines even with -n."""
+    text = re.sub(r"\$[({]MAKE[)}]", "make", read(p.dir / "Makefile"))
+    r = subprocess.run([tool("make"), "--no-print-directory", "-C", str(p.dir), "-f", "-", "-n", "-B"] + goal, input=text.encode("utf-8"),
+                       stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    commands, values = [], {}                   # values: s=1 of the recipe, used later as $s
+    for line in re.sub(r"\\\r?\n", " ", r.stdout.decode("utf-8", "replace")).splitlines():
+        lex = shlex.shlex(line, posix=True, punctuation_chars=";|&<>")
+        lex.whitespace_split, lex.commenters = True, ""
+        try:
+            words = list(lex)
+        except ValueError:                      # one line of a quoted text
+            continue
+        command, skip = [], False
+        for w in words + [";"]:
+            if set(w) <= set(";|&"):
+                while command and re.match(r"\w+=", command[0]):
+                    left, _, right = command.pop(0).partition("=")
+                    values.setdefault(left, right)
+                if command and command[0] not in ("echo", "printf", "if", "then", "else", "fi", "[", "test"):
+                    known = [re.sub(r"\$\{?(\w+)\}?", lambda m: values.get(m.group(1), m.group()), x) for x in command]
+                    commands.append([x for x in known if not re.match(r"\+.*(\$|=$|\+$)", x) and not re.match(r"\+verilator\+seed\+\D", x)])
+                command, skip = [], False
+            elif set(w) <= set("<>&"):
+                if command and command[-1].isdigit():           # 2>file
+                    command.pop()
+                skip = True
+            elif not skip:
+                command.append(w)
+    return commands
+
+
+def assert_command(p, test, extra):
+    """(command name, arguments) of svrun / uvmrun -a with the files, options and test of this Makefile."""
+    is_compiler = lambda c: any(re.fullmatch(r"verilator(_bin)?(\.exe)?|uvmfast\.py", re.split(r"[\\/]", w)[-1]) for w in c)
+    todo, seen, build, plus = [flow_steps(p, "run", test, extra)[0]], [], None, None
+    todo += [[t] + extra for t in ("build", "sv_cmp", "compile", "comp", "cmp") if t in p.targets]
+    icarus = False
+    while todo and (build is None or plus is None):
+        goal = todo.pop(0)
+        if goal in seen or len(seen) > 12:
+            continue
+        seen.append(goal)
+        inner = []
+        for c in recipe_commands(p, goal):
+            if is_compiler(c):
+                build = build or c
+            elif c[0] == "make":
+                inner.append([w for w in c[1:] if not w.startswith("-")] + extra)
+            elif c[0] == "iverilog":
+                icarus = True
+            elif plus is None and any(re.match(r"\+[A-Za-z_]", w) for w in c[1:]) and c[0] not in ("grep", "sed", "awk", "test", "["):
+                plus = [w for w in c[1:] if re.match(r"\+[A-Za-z_]", w) and not re.match(r"\+(verilator\+(coverage|error)|WAVE|DUMP|FSDB)", w, re.I)]
+        todo = [g for g in inner if g] + todo
+    if build is None:
+        raise Stop("this project is compiled with Icarus Verilog, which does not check properties; use a SystemVerilog project"
+                   if icarus else "no Verilator command found in this Makefile; use: svrun FILES -a -o")
+    files, args, flags, more, uvm, words = [], [], [], [], False, list(build)
+    value = lambda: words.pop(0) if words else ""
+    while words:
+        w = words.pop(0)
+        name = re.split(r"[\\/]", w)[-1]
+        if w in ("--top-module", "--top", "-top"):
+            args += ["--top", value()]
+        elif w in ("--timescale", "-timescale"):
+            args += ["--timescale", value()]
+        elif w in ("-f", "-F"):
+            args += ["-f", value()]
+        elif w in ("-y", "-I"):
+            args += ["-I", value()]
+        elif re.fullmatch(r"--x-[a-z-]+", w):                   # they can change the result of a test
+            more += ["--verilator=" + w] + (["--verilator=" + value()] if w in ("--x-assign", "--x-initial") else [])
+        elif w == "-CFLAGS":
+            flags += ["--cflags=" + value()]
+        elif w in ("-LDFLAGS", "-MAKEFLAGS", "--Mdir", "-Mdir", "-o", "--out", "--opt", "--jobs", "-j", "--name", "--prefix"):
+            value()
+        elif w.startswith("+incdir+"):
+            for d in w[8:].split("+"):
+                if (p.dir / d / "uvm_pkg.sv").is_file():
+                    uvm = True
+                elif d:
+                    args += ["-I", d]
+        elif w.startswith("+define+"):
+            args += [x for d in w[8:].split("+") if d and d != "UVM_NO_DPI" for x in ("-D", d)]
+        elif re.match(r"-[DI]\w", w):
+            args += [w[:2], w[2:]] if w != "-DUVM_NO_DPI" else []
+        elif name == "uvmfast.py" or name == "uvm_pkg.sv":
+            uvm = True
+        elif name in ("uvm_dpi.cc", "oss_waves.sv"):            # our own: UVM library, waveform of the Makefile
+            pass
+        elif re.search(r"\.(v|sv|c|cc|cpp)$", w):
+            found = [w]
+            if re.search(r"[*?]", w):
+                found = sorted(os.path.relpath(q, str(p.dir)).replace("\\", "/") for q in glob.glob(str(p.dir / w)))
+            files += found
+    args = [x for i in range(0, len(args), 2) if args[i] != "-I" or (p.dir / args[i + 1]).is_dir() for x in args[i:i + 2]]
+    for i, w in enumerate(plus or []):
+        m = re.fullmatch(r"(\+verilator\+seed\+)(\d+)", w)
+        if m and int(m.group(2)) > 0x7fffffff:                  # more than Verilator takes
+            plus[i] = m.group(1) + str(int(m.group(2)) % 0x7fffffff + 1)
+    return "uvmrun" if uvm else "svrun", files + args + more + (flags if any(re.search(r"\.(c|cc|cpp)$", f) for f in files) else []) + ["-a"] + (plus or [])
+
+
+def flow_assert(p, test, extra, show, dry):
+    name, argv = assert_command(p, test, extra)
+    say("== %s %s   (in %s)" % (name, " ".join('"%s"' % w if re.search(r"\s", w) else w for w in argv), p.dir.as_posix()))
+    if dry:
+        return OK
+    os.chdir(str(p.dir))
+    for f in argv[:next((i for i, w in enumerate(argv) if w[:1] in "-+"), len(argv))]:
+        if not Path(f).exists() and re.search(r"(?m)^%s\s*:" % re.escape(f), read("Makefile")):        # a source that the Makefile writes
+            subprocess.call([tool("make"), "--no-print-directory", f])
+    return run_files(name, argv + (["-o"] if show else []))
+
+
 def flow_show(p):
     say("Project: %s   (Makefile in %s)" % (p.dir.resolve().parent.name if p.dir.resolve().name in ("sim", "simdir")
                                             else p.dir.resolve().name, p.dir.resolve().as_posix()))
@@ -809,6 +938,7 @@ def run_flow(argv):
     ap.add_argument("--seed", type=int)
     ap.add_argument("-v", "--verbosity")
     ap.add_argument("-n", "--dry-run", action="store_true")
+    ap.add_argument("--no-open", action="store_true")
     a = ap.parse_intermixed_args(argv)
     extra = [w for w in a.words if re.match(r"[A-Za-z_]\w*=", w)]
     words = [w for w in a.words if w not in extra]
@@ -816,9 +946,9 @@ def run_flow(argv):
     if not words:
         return flow_show(p)
     what, rest = words[0], words[1:]
-    if len(rest) > (1 if what in ("run", "wave") else 0):
+    if len(rest) > (1 if what in ("run", "wave", "assert") else 0):
         raise Stop("too many words: %s (see: flow --help)" % " ".join(rest))
-    if (a.seed is not None or a.verbosity) and (what not in ("run", "wave") or p.kind in ("simple", "design")):
+    if (a.seed is not None or a.verbosity) and (what not in ("run", "wave", "assert") or p.kind in ("simple", "design")):
         raise Stop("--seed and -v work with 'flow run' and 'flow wave' of SystemVerilog and UVM projects")
     if a.seed is not None:
         text = read(p.dir / "Makefile")
@@ -833,6 +963,8 @@ def run_flow(argv):
         if not re.search(r"^VERBOSITY\s*\??=", read(p.dir / "Makefile"), re.M):
             raise Stop("this Makefile has no VERBOSITY setting")
         extra.append("VERBOSITY=UVM_" + a.verbosity.upper().replace("UVM_", ""))
+    if what == "assert" and "assert" not in p.targets:
+        return flow_assert(p, rest[0] if rest else "", extra, not a.no_open, a.dry_run)
     make = tool("make")
     for step in flow_steps(p, what, rest[0] if rest else "", extra):
         say("== make %s" % " ".join('"%s"' % s if " " in s else s for s in step))

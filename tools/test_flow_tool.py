@@ -45,6 +45,16 @@ SHAPES = r"""module shapes;
   always #5 clk = ~clk;
   sequence s_bc; b ##1 c; endsequence
   property p_named(x, y); @(posedge clk) x |-> y; endproperty
+  sequence s_ab; (a && b); endsequence
+  sequence s_cd; c || d;
+  endsequence
+  sequence s_both; s_ab; endsequence
+  property p_ab; @(posedge clk) disable iff (d) (s_both) |=> (s_cd); endproperty
+  property p_ac; @(posedge clk) (a || c); endproperty
+  struct packed {logic p_mem;} m;
+  assign m.p_mem = c;
+  property p_mem; @(posedge clk) a ##0 b[*2] |=> (m.p_mem); endproperty
+  property p_two; @(posedge clk) a ##1 b |=> (s_cd); endproperty
   property p_dis; @(posedge clk) disable iff (d) a |=> b; endproperty
   p1:  assert property (@(posedge clk) a |-> b) else $warning("x");
   p2:  assert property (@(posedge clk) a |=> b) else $warning("x");
@@ -69,10 +79,14 @@ SHAPES = r"""module shapes;
   p20: assert property (@(posedge clk) not (a ##1 b)) else $warning("x");
   p21: assert property (@(posedge clk) s_bc |-> a) else $warning("x");
   p22: assert property (@(posedge clk) a |=> b ##1 c) else $warning("x");
+  p24: assert property (p_ab) else $warning("x");
+  p25: assert property (p_ac) else $warning("x");
+  p26: assert property (p_two) else $warning("x");
+  p27: assert property (p_mem) else $warning("x");
   logic sa, sb, sc, sd;
   always @(posedge clk) begin sa = $sampled(a); sb = $sampled(b); sc = $sampled(c); sd = $sampled(d); end
-  always @(posedge clk) #1 $display("R %b %b %b %b %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d", sa, sb, sc, sd,
-    ASSERT_p1, ASSERT_p2, ASSERT_p3, ASSERT_p4, ASSERT_p5, ASSERT_p6, ASSERT_p7, ASSERT_p8, ASSERT_p9, ASSERT_p10, ASSERT_p11, ASSERT_p12, ASSERT_p13, ASSERT_p14, ASSERT_p15, 9, ASSERT_p17, ASSERT_p18, ASSERT_p19, ASSERT_p20, ASSERT_p21, ASSERT_p22);
+  always @(posedge clk) #1 $display("R %b %b %b %b %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d", sa, sb, sc, sd,
+    ASSERT_p1, ASSERT_p2, ASSERT_p3, ASSERT_p4, ASSERT_p5, ASSERT_p6, ASSERT_p7, ASSERT_p8, ASSERT_p9, ASSERT_p10, ASSERT_p11, ASSERT_p12, ASSERT_p13, ASSERT_p14, ASSERT_p15, 9, ASSERT_p17, ASSERT_p18, ASSERT_p19, ASSERT_p20, ASSERT_p21, ASSERT_p22, ASSERT_p23, ASSERT_p24, ASSERT_p25, ASSERT_p26, ASSERT_p27);
   initial begin repeat (400) @(negedge clk) begin a = $urandom_range(2) == 0; b = $urandom_range(1); c = $urandom_range(1); d = $urandom_range(5) == 0; end $finish; end
 endmodule
 """
@@ -362,6 +376,7 @@ class Assertions(Base):
                 res.setdefault((k, t), []).append(ok)
         for t in range(n - 6):                              # results of the check that starts at clock t
             put(8, t, a[t] | b[t])
+            put(25, t, a[t] | c[t])
             put(20, t + a[t], not (a[t] and b[t + 1]))
             if b[t] and c[t + 1]:
                 put(21, t + 1, a[t + 1])
@@ -374,6 +389,8 @@ class Assertions(Base):
             put(19, t + 2, b[t + 2] & c[t + 2])
             put(22, t + 1 + b[t + 1], b[t + 1] & c[t + 2])
             put(6, t + b[t], b[t] & c[t + 1])
+            if b[t] and b[t + 1]:
+                put(27, t + 2, c[t + 2])
             put(12, t + b[t], b[t] & c[t + 1])
             put(13, t + b[t], b[t] & b[t + 1])
             first = next((i for i in (1, 2, 3) if b[t + i]), 0)
@@ -386,13 +403,16 @@ class Assertions(Base):
                     put(11, t + 1, b[t + 1])
             if b[t]:
                 put(15, t, c[t] | d[t])
+                if not d[t] and not d[t + 1]:
+                    put(24, t + 1, c[t + 1] | d[t + 1])
             if a[t + 1]:
                 put(18, t + 2, b[t + 2])
             if b[t + 1]:
                 put(4, t + 1, c[t + 1])
                 put(5, t + 2, c[t + 2])
                 put(17, t + 3, c[t + 3])
-        for k in [*range(1, 16), *range(17, 23)]:
+                put(26, t + 2, c[t + 2] | d[t + 2])
+        for k in [*range(1, 16), *range(17, 23), *range(24, 28)]:
             seen = [r[3 + k] for r in rows[4:n - 6]]
             right = [0 if (k, t) not in res else 1 if all(res[k, t]) else 2 for t in range(4, n - 6)]
             self.assertEqual(seen, right, "assertion p%d" % k)
@@ -444,6 +464,22 @@ class Assertions(Base):
         colours = (Path(folder.strip()) / ".surfer" / "themes" / "assertions.toml").read_text()
         for name in ("variable_default", "variable_dontcare", "variable_weak"):
             self.assertRegex(colours, name + ' = "[0-9a-f]{6}"')
+
+    def test_makefile_project(self):
+        self.write("a.sv", "module a; logic clk = 0, x = 0; always #5 clk = ~clk; always @(posedge clk) x <= ~x;\n"
+                           "  bad: assert property (@(posedge clk) x |=> x);\n  initial begin #60 $display(\"n=%0d\", $test$plusargs(\"N\")); $finish; end\nendmodule\n")
+        self.write("Makefile", "made.sv:\n\techo 'module made; endmodule' > made.sv\nrun_test: made.sv\n\tverilator --binary --x-initial-edge --timescale 1ns/1ps "
+                               "--top-module a a.sv made.sv\n\tobj_dir/Va +N +verilator+seed+4137323363\n")
+        out = self.expect(1, ["FAIL           a.bad", "n=1", "Waveform: a_assert.vcd", "$timescale"[:0], "RESULT: FAIL"], "flow", "assert")
+        self.assertIn("first at 15 ns", out)              # plain Verilator: 15 ns with --x-initial-edge, 25 ns without
+        self.assertIn("divider_add bad\nvariable_add a.clk\nvariable_add a.x\nvariable_add a.bad\n", (self.dir / "a_assert.view.sucl").read_text())
+        self.expect(1, "nothing changed", "flow", "assert")
+        state = self.dir / "svrun_a" / "assert" / "flow_state.json"        # a build by another version of the flow is not used again
+        text = state.read_text()
+        old = re.sub(r'"[0-9a-f]{64}"(?=\s*\])', '"0"', text, count=1)
+        self.assertNotEqual(old, text)
+        state.write_text(old)
+        self.expect(1, "FAIL           a.bad", "flow", "assert", without=["nothing changed"])
 
     def test_rows_not_possible(self):
         """Code that has our signal name already: a normal waveform and a note, not an error."""
@@ -526,6 +562,26 @@ class Flow(Base):
         self.write("b/Makefile", "sv_cmp:\nrun_test: sv_cmp\nview_wave:\n")
         self.expect(0, ["== make run_test", "== make view_wave"], "flow", "wave", "-n", cwd=self.dir / "b")
         self.expect(2, "makes no coverage", "flow", "cov", cwd=self.dir / "b")
+
+    def test_assert_command(self):
+        """'flow assert' reads the files and options from the Makefile and runs nothing of it."""
+        for name in ("duv/a.sv", "duv/b.v", "tb/t.sv", "inc/x.svh"):
+            (self.dir / name).parent.mkdir(exist_ok=True)
+            self.write(name, "\n")
+        self.write("sim/Makefile", "SEED = 4\nOPT = +incdir+../inc+../none +define+A=1+B -DC --top-module t --timescale 1ns/1ps --Mdir o.v\n"
+                                   "report:\n\t$(MAKE) other > made.txt\nsv_cmp:\n\tverilator --binary $(OPT) \\\n\t  ../duv/*.sv ../duv/b.v ../tb/t.sv oss_waves.sv > c.log 2>&1; cat c.log\n"
+                                   "run_test:\n\techo run > ran.txt\n\t$(MAKE) sv_cmp\n\t@s=$(SEED); ./simv +N=5 +verilator+seed+$$s +WAVE_FILE=w.vcd | tee test.log\n\t$(MAKE) report > made.txt\n")
+        want = "== svrun ../duv/a.sv ../duv/b.v ../tb/t.sv -I ../inc -D A=1 -D B -D C --top t --timescale 1ns/1ps -a +N=5 +verilator+seed+%s "
+        self.expect(0, want % 4, "flow", "assert", "-n")
+        self.expect(0, want % 9, "flow", "assert", "run_test", "--seed", "9", "-n")
+        self.assertEqual(sorted(p.name for p in (self.dir / "sim").iterdir()), ["Makefile"])
+        self.expect(2, "no test 'x'", "flow", "assert", "x")
+        self.write("sim/Makefile", "run_test:\n\tverilator --binary --x-initial-edge --x-assign 0 -CFLAGS -DX=1 ../tb/t.sv stop.cpp\n\t./simv\n")
+        self.expect(0, "== svrun ../tb/t.sv stop.cpp --verilator=--x-initial-edge --verilator=--x-assign --verilator=0 --cflags=-DX=1 -a ", "flow", "assert", "-n")
+        self.write("sim/Makefile", "run_test:\n\tiverilog -o x a.v\n")
+        self.expect(2, "Icarus Verilog, which does not check", "flow", "assert")
+        self.write("sim/Makefile", "run_test:\n\tvcs a.v\n")
+        self.expect(2, "no Verilator command", "flow", "assert")
 
     def test_no_makefile(self):
         self.expect(2, "no Makefile here", "flow", "run")

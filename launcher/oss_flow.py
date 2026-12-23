@@ -1172,8 +1172,9 @@ def assertion_rows(wave):
     return rows if rows.is_file() else None
 
 
-def assertion_signals(wave, signals):
-    """The signals of an assertion waveform, property by property: the signals it uses, then its result. [] if it is none."""
+def assertion_signals(wave, signals, results=None):
+    """The signals of an assertion waveform, property by property: the signals it uses, then its result. [] if it is none.
+    results: a set that gets the names of the result rows."""
     rows = assertion_rows(wave)
     try:
         groups = json.loads(rows.read_text(encoding="utf-8")) if rows else []
@@ -1183,6 +1184,8 @@ def assertion_signals(wave, signals):
     for s in signals:
         known.setdefault(re.sub(r"\[.*", "", s["name"]), s)
     names = [".".join(p) for g in groups for p in g["signals"] + [g["row"]]]
+    if results is not None:
+        results.update(".".join(g["row"]) for g in groups)
     return [known[n] for n in names if n in known]
 
 
@@ -2255,9 +2258,13 @@ def gui():
             m = re.match(r"(\d+)\s*([munpf]?s)", d["timescale"])
             mult = {"s": 1e12, "ms": 1e9, "us": 1e6, "ns": 1e3, "ps": 1.0, "fs": 1e-3}
             wv["unit_ps"] = int(m.group(1)) * mult.get(m.group(2), 1.0) if m else 1.0
-            grouped = assertion_signals(path, d["signals"])
+            results = set()
+            grouped = assertion_signals(path, d["signals"], results)
             keep = [s["name"] for s in wv["shown"]] if wv["path"] == path and not grouped else []
-            wv.update(data=d, path=path, cursor=None, sel=None, marker=None)
+            wv.update(data=d, path=path, cursor=None, sel=None, marker=None, results=results)
+            fails = [t for s in grouped if s["name"] in results for t, v in zip(*d["changes"][s["id"]]) if v == "l"]
+            if fails:
+                wv["cursor"] = min(fails)            # the first failure
             sigs = d["signals"]
             saved = None if keep or grouped else wv_read_list(sigs)
             if grouped:
@@ -2360,12 +2367,17 @@ def gui():
                 if wv["sel"] == i:
                     c.create_rectangle(0, y, NAME_W, y + ROW_H, fill="#dbeafe", outline="")
                 short = ".".join(s["name"].split(".")[-2:])
-                c.create_text(4, ym, anchor="w", text=short, font=("Consolas", 9))
+                result = s["name"] in wv.get("results", ())          # the result row of a property ('svrun -a')
+                if result:
+                    c.create_line(0, y + ROW_H, W, y + ROW_H, fill="#9ca3af")
+                c.create_text(4, ym, anchor="w", text=short, font=("Consolas", 9, "bold") if result else ("Consolas", 9))
                 times, vals = d["changes"][s["id"]]
                 if wv["cursor"] is not None and times:
-                    c.create_text(NAME_W + 4, ym, anchor="w", font=("Consolas", 9), fill="#c62828",
-                                  text=fmt_vcd_value(vcd_value_at(times, vals, wv["cursor"]), s["width"],
-                                                     wv["radix"].get(s["name"], "hex")))
+                    now = vcd_value_at(times, vals, wv["cursor"])
+                    word, ink = {"1": ("PASS", "#1a7f37"), "l": ("FAIL", "#c62828"), "-": ("INACTIVE", "#1d4ed8")}.get(now, (now, "#c62828"))
+                    c.create_text(NAME_W + 4, ym, anchor="w", font=("Consolas", 9, "bold") if result else ("Consolas", 9),
+                                  fill=ink if result else "#c62828",
+                                  text=word if result else fmt_vcd_value(now, s["width"], wv["radix"].get(s["name"], "hex")))
                 if not times:
                     continue
                 k = max(bisect.bisect_right(times, t0) - 1, 0)
@@ -2455,7 +2467,7 @@ def gui():
             outtabs.select(con_f)
 
         from types import SimpleNamespace
-        return SimpleNamespace(nb=outtabs, con_f=con_f, out=out, viewers=viewers, show_text=show_text,
+        return SimpleNamespace(nb=outtabs, wv_f=wv_f, con_f=con_f, out=out, viewers=viewers, show_text=show_text,
                                show_coverage=show_coverage, cov_tree=cov_tree, cov_src=cov_src,
                                cov_state=cov_state, cov_selection=cov_selection, open_cov_details=open_cov_details,
                                show_image=show_image, sch_view=sch_view, fsm_view=fsm_view, wv=wv,
@@ -2674,12 +2686,16 @@ def gui():
             pass
         root.after(100, pump)
 
+    def direct_outputs(folder):
+        """What vrun, svrun and uvmrun made in a folder (never a source file)."""
+        stems = sorted({re.sub(r"\.build\.txt$", "", p.name).split("run_", 1)[1] for t in ("svrun_*", "vrun_*") for p in folder.glob(t)})
+        items = [p for n in stems for p in single_outputs(folder / (n + ".sv")) if p.suffix.lower() not in HDL_EXTS]
+        return list(dict.fromkeys(items))
+
     def clean_files():
         """A folder without a Makefile: delete what vrun, svrun and uvmrun made in it."""
         proj = state["project"]
-        stems = sorted({re.sub(r"\.build\.txt$", "", p.name).split("run_", 1)[1] for t in ("svrun_*", "vrun_*") for p in proj.glob(t)})
-        items = [p for n in stems for p in single_outputs(proj / (n + ".sv")) if p.suffix.lower() not in HDL_EXTS]
-        items = list(dict.fromkeys(items))
+        items = direct_outputs(proj)
         if not items:
             P.clear_all()
             info("No generated files in\n{}\n(nothing to delete). All result tabs were cleared.".format(proj))
@@ -2716,6 +2732,11 @@ def gui():
                 f = state["run"] / n
                 if f.exists():
                     f.unlink()
+            for p in direct_outputs(state["run"]):          # of the Assertions button
+                if p.is_dir():
+                    shutil.rmtree(p, ignore_errors=True)
+                elif p.exists():
+                    p.unlink()
             run(("clean " + sim_arg()).strip(), done=lambda rc: P.clear_all(), panel=P)
 
     def sim_arg():
@@ -3681,6 +3702,8 @@ def gui():
                 button(btn_row, "Run test", lambda: run("run " + run_args(), done=show_log))
         else:
             button(btn_row, "Run test", lambda: run(test_var.get() + (" WAVES=1" if waves_var.get() else ""), done=show_log))
+        assertion_button(btn_row, lambda: test_var.get() if flow == "basic" else "{} SEED={}{}".format(
+            test_var.get(), seed_var.get().strip() or "1", " VERBOSITY=" + verb_var.get() if flow == "uvm" else ""))
         button(btn_row, "Regression", lambda: run("regress"))
         button(btn_row, "Waveform", waveform)
         own_synth = flow != "basic" and has_target(rd, "synth")     # basic: its RTL_TOP is often still 'counter'
@@ -3742,7 +3765,7 @@ def gui():
             if " -C" in cmd and "cov" in made:
                 P.show_coverage(state["project"] / made["cov"], select=False)
             if "wave" in made:
-                P.wv_load(state["project"] / made["wave"], select=False)
+                P.wv_load(state["project"] / made["wave"], select=" -a" in cmd)     # assertions: show them at once
         run("", shell=cmd, where=state["project"], done=results, panel=P)
 
     def files_wave():
@@ -3826,6 +3849,21 @@ def gui():
         kind_var.set(KIND_NAMES[state["kind"]])
         build_rows()
         fit_top()
+
+    def assertion_button(row, args):
+        """'Assertions' for a project with a Makefile: 'flow assert' takes the files, options and test from the Makefile."""
+        rd = state["run"]
+        if not re.search(r"verilator|uvmfast", makefile_text(rd), re.I):
+            return
+
+        def results(rc):
+            made = files_outputs(state["lines"])
+            if "log" in made:
+                P.show_text("log", rd / made["log"], select=False)
+            if "wave" in made:
+                P.wv_load(rd / made["wave"])
+        button(row, "Assertions", lambda: run("", shell="flow assert {} --no-open".format(args()).replace("  ", " "), where=rd,
+                                              done=results, panel=P))
 
     def yosys_steps(rd, synth=True):
         """Synthesize / Schematic / Gate schematic / FSM diagram for a project whose Makefile has no such steps:
@@ -3949,6 +3987,11 @@ def gui():
                 vb.configure(state="disabled")
                 ttk.Label(opts_row, text="(this Makefile has no VERBOSITY option)", foreground="#555555").pack(side="left")
         button(opts_row, "Run test", run_test)
+        if tests:
+            def test_words():
+                t = test_var.get().split()[0]
+                return mk(t, make_seed_arg(rd, t, seed_var.get()) if kind != "design" else "")
+            assertion_button(opts_row, test_words)
         ttk.Label(btn_row, text="Regression").pack(side="left")
         ttk.Combobox(btn_row, textvariable=reg_var, values=regs, width=14).pack(side="left", padx=4)
         button(btn_row, "Run regression", run_regression)
@@ -4474,6 +4517,40 @@ def gui():
             check("button 'Browse files' shows .sv/.v files and takes several", state["files"] == [str(one / "a.sv"), str(one / "b.sv")]
                   and "*.sv" in offered[0] and "Makefile*" in offered[0] and "Simulate" in buttons(), offered)
             filedialog.askdirectory, filedialog.askopenfilenames = real
+            for sub in ("duv", "sim"):
+                (work / "lab" / sub).mkdir(parents=True)
+            shutil.copy2(one / "a.sv", work / "lab" / "duv" / "a.sv")
+            (work / "lab" / "sim" / "Makefile").write_text(
+                "SRC = ../duv/*.sv\nsv_cmp:\n\tverilator --binary --timing --assert --timescale 1ns/1ps --top-module a -o simv $(SRC) > comp.log 2>&1\n"
+                "run_sim:\n\t./obj_dir/simv +N=5 | tee test.log\nrun_test: sv_cmp run_sim\nclean:\n\t@echo cleaned\n", newline="\n")
+            open_picked([str(work / "lab")])
+            cmd = click("Assertions")
+            check("lab Makefile: 'Assertions' opens the Waveform tab", P.nb.select() == str(P.wv_f) and [s["name"].split(".")[-1]
+                  for s in P.wv["shown"]] == ["clk", "x", "p_bad", "clk", "x", "p_good"], cmd + " | " + status_var.get())
+            root.update()
+            P.wv_draw()
+            words = {P.wcanvas.itemcget(i, "text") for i in P.wcanvas.find_all() if P.wcanvas.type(i) == "text"}
+            check("lab Makefile: the words FAIL and PASS at the first failure", {"FAIL", "PASS"} <= words, P.wv["cursor"])
+            fake, seen = work / "fake.cmd", work / "seen.txt"
+            fake.write_text('@cd > "{0}"\n@echo %* >> "{0}"\n'.format(seen))
+            ENV["SURFER"] = str(fake)
+            next(w for f in P.wv_f.winfo_children() for w in f.winfo_children() if isinstance(w, ttk.Button)
+                 and w.cget("text") == "Open in Surfer").invoke()
+            t_end = time.time() + 20
+            while time.time() < t_end and not (seen.exists() and seen.read_text().count("\n") > 1):
+                time.sleep(0.1)
+            ENV.pop("SURFER")
+            check("'Open in Surfer': started with the groups and colours", seen.exists() and "a_assert.view.sucl" in seen.read_text()
+                  and "assert" in seen.read_text().splitlines()[0], seen.read_text().split("\n")[0] if seen.exists() else "")
+            answer(True)
+            clean_current()
+            t_end = time.time() + 60
+            while (state.get("running") or state["proc"]) and time.time() < t_end:
+                root.update()
+                time.sleep(0.03)
+            messagebox.askyesno = real_ask
+            left = sorted(p.name for p in (work / "lab" / "sim").iterdir())
+            check("lab Makefile: Clean removes them again", left == ["Makefile"], left)
             check("the question was asked twice", len([m for m in asked if "has a Makefile" in m]) == 2)
             if os.environ.get("OSSFLOW_GUI_SMOKE_UVM"):
                 for sub in ("rtl", "tb"):

@@ -48,6 +48,7 @@ gvim file.sv &                             # editor window   (or: vi file.sv   -
 | `flow` | show the tests of this project and what you can do |
 | `flow run` / `flow run my_test` | compile what changed, run one test (`--seed 5`, `-v HIGH`) |
 | `flow wave my_test` | the same with a waveform, and open it |
+| `flow assert` or `flow assert TEST` | run a test and open the waveform with PASS / FAIL / INACTIVE of every property, print a table (SystemVerilog and UVM) |
 | `flow all` | all tests, PASS / FAIL |
 | `flow cov`, then `flow open` | all tests with coverage and the report; open the page |
 | `flow lint`, `flow synth`, `flow clean` | as `make lint`, `make synth`, `make clean` |
