@@ -18,7 +18,7 @@ There are three ways to work, and you can mix them freely:
 | `OSS_Flow.cmd` | the **OSS Flow** window: buttons for every step, PASS in green and FAIL in red, coverage reports in the browser |
 | `gvim` / `vi` | editors with Verilog/SystemVerilog colours |
 
-> **Status: v0.6.0 = pilot release.** It is tested on one Windows 11 PC (see [docs/TESTED.md](docs/TESTED.md)).
+> **Status: v0.6.1 = pilot release.** It is tested on one Windows 11 PC (see [docs/TESTED.md](docs/TESTED.md)).
 > It is not yet tested on other trainee laptops. Please report problems (see [Getting help](#getting-help)).
 
 The Ubuntu version of this flow: [Opensource_Ubuntu](https://github.com/chekkeradivyateja/Opensource_Ubuntu).
@@ -131,23 +131,21 @@ following:
 4. creates desktop shortcuts
 5. runs a self-test
 
-Known fault of v0.6.0: the self-test can report one false failure, see [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md).
-
 It needs no admin rights and deletes nothing. Options include `--check`, offline `--zip FILE` and `--uninstall`;
 see [docs/INSTALL.md](docs/INSTALL.md).
 
 **Without visiting GitHub:**
 - Direct link to the installer:
-  <https://github.com/chekkeradivyateja/Opensource_Windows/releases/download/v0.6.0/install_oss_flow.cmd>
-- Classroom: put `install_oss_flow.cmd` and `oss_flow_windows_v0.6.0.zip` together in a shared folder or on a USB
+  <https://github.com/chekkeradivyateja/Opensource_Windows/releases/download/v0.6.1/install_oss_flow.cmd>
+- Classroom: put `install_oss_flow.cmd` and `oss_flow_windows_v0.6.1.zip` together in a shared folder or on a USB
   stick. Double-clicking the installer there uses that ZIP (after checking its SHA-256): no download, no internet.
 
 **Manual:**
 1. Open the **[Releases](https://github.com/chekkeradivyateja/Opensource_Windows/releases)** page and download
-   `oss_flow_windows_v0.6.0.zip` and `oss_flow_windows_v0.6.0.zip.sha256`.
+   `oss_flow_windows_v0.6.1.zip` and `oss_flow_windows_v0.6.1.zip.sha256`.
 2. **Check the download.** In PowerShell, in your Downloads folder:
    ```powershell
-   (Get-FileHash .\oss_flow_windows_v0.6.0.zip -Algorithm SHA256).Hash
+   (Get-FileHash .\oss_flow_windows_v0.6.1.zip -Algorithm SHA256).Hash
    ```
    The result must equal the value in the `.sha256` file (upper or lower case does not matter).
    If it is different, delete the zip and download it again.

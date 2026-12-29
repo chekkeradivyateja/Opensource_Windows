@@ -1,5 +1,7 @@
 @echo off
 setlocal EnableExtensions EnableDelayedExpansion
+rem  Use the programs of Windows first: a tar.exe of Git or MSYS2 in PATH cannot unpack the ZIP.
+set "PATH=%SystemRoot%\System32;%SystemRoot%;%SystemRoot%\System32\WindowsPowerShell\v1.0;%PATH%"
 rem ==========================================================================
 rem  install_oss_flow.cmd : one-click installer for the OSS Flow tools
 rem  (open-source Verilog design + verification flow, Windows 10/11 64-bit)
@@ -18,10 +20,10 @@ rem                     backup name (your projects are never touched)
 rem ==========================================================================
 
 rem ----- release settings: the only lines to change for a new release -----
-set "VERSION=v0.6.0"
-set "ZIP_NAME=oss_flow_windows_v0.6.0.zip"
-set "DOWNLOAD_BASE=https://github.com/chekkeradivyateja/Opensource_Windows/releases/download/v0.6.0"
-set "ZIP_SHA256=edca7dd5831699acacb006a91596926fab4cc1e1a2051d1d30d9a2d5acbc51e6"
+set "VERSION=v0.6.1"
+set "ZIP_NAME=oss_flow_windows_v0.6.1.zip"
+set "DOWNLOAD_BASE=https://github.com/chekkeradivyateja/Opensource_Windows/releases/download/v0.6.1"
+set "ZIP_SHA256=d91f5ae68b6cbaf8357151b3e0ae64f8976ef8437c9511da1dea854eca9f2a11"
 set "DEFAULT_DIR=C:\oss_flow_bundle"
 set "MIN_FREE_GB=3"
 set "MIN_BUILD=17134"

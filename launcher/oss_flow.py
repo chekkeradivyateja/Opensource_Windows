@@ -432,7 +432,7 @@ def start_make(run_dir, args, shell=None):
     """Start 'make <args>' (or a shell command) in its own job; returns (process, job)."""
     job = Job()
     cmd = shell_command(run_dir, shell) if shell else make_command(run_dir, args)
-    proc = job.start(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+    proc = job.start(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                      env=ENV, creationflags=NO_WINDOW, text=True, encoding="utf-8", errors="replace")
     return proc, job
 
@@ -4879,9 +4879,9 @@ def selftest(workdir, with_uvm):
     lines.clear()
     rc = run_make_shell(nm, files_command(nm, "sv", src, sva=True), collect)
     made = files_outputs(lines)
-    check("no Makefile: assertions run, files named", rc == 0 and all((nm / made.get(k, "?")).is_file() for k in ("log", "wave")), made)
-    d = parse_vcd(nm / made["wave"])
-    shown = assertion_signals(nm / made["wave"], d["signals"])
+    check("no Makefile: assertions run, files named", rc == 0 and all((nm / made.get(k, "?")).is_file() for k in ("log", "wave")), made or " | ".join(lines[-3:]))
+    d = parse_vcd(nm / made["wave"]) if "wave" in made else {"signals": [], "changes": {}}
+    shown = assertion_signals(nm / made["wave"], d["signals"]) if "wave" in made else []
     check("no Makefile: assertion groups for the Waveform tab", len(shown) > 8 and
           any("1" in d["changes"][s["id"]][1] and "-" in d["changes"][s["id"]][1] for s in shown), len(shown))
     # Single file: svrun / vrun, the same commands the 'Single file' buttons use

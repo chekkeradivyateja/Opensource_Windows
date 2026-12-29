@@ -1,6 +1,6 @@
 # How the release bundle is built (for the trainer/maintainer)
 
-Trainees do **not** need this page. It records how `oss_flow_windows_v0.6.0.zip` was made so it can be
+Trainees do **not** need this page. It records how `oss_flow_windows_v0.6.1.zip` was made so it can be
 rebuilt or updated.
 
 ## 1. Build PC
@@ -14,8 +14,8 @@ pacman -S --needed mingw-w64-ucrt-x86_64-verilator mingw-w64-ucrt-x86_64-gcc mak
 ```
 Before installing anything, check the package list with `pacman -S --print`. Pin versions; never update blindly.
 
-v0.6.0 has the same tools as v0.5.0. It was made from the released v0.5.0 ZIP: unpack it, copy this repository's files over it
-(see section 3 for the folders) and add `opt\uvm_fast\shared\`.
+v0.6.1 has the same tools as v0.6.0. It was made from the released v0.6.0 ZIP: unpack it and copy this repository's files over it
+(see section 3 for the folders). v0.6.0 was made from v0.5.0 in the same way, plus `opt\uvm_fast\shared\`.
 
 ## 2. Downloaded parts (check SHA-256)
 
@@ -118,6 +118,9 @@ At the top of `install_oss_flow.cmd`, change only these settings: `VERSION`, `ZI
 Keep CRLF line endings: `sed -i` in MSYS2 or Git Bash removes them, and then the installer runs its steps in the wrong order.
 Check it before publishing: `tr -cd '\r' < install_oss_flow.cmd | wc -c` must give the same number as
 `wc -l < install_oss_flow.cmd`. Attach `install_oss_flow.cmd` to the Release as well.
+
+Run the installer once in a real console window, as a double-click does (`conhost.exe cmd /c install_oss_flow.cmd ...`): a
+fault of the v0.6.0 self-test showed only there, not in scripted runs without a console.
 
 Run the installer tests before publishing. They use environment variables that trainees never need:
 - `OSSFLOW_NO_PAUSE=1`: don't wait for a key at the end (for scripted tests)
