@@ -1,6 +1,6 @@
 # How the release bundle is built (for the trainer/maintainer)
 
-Trainees do **not** need this page. It records how `oss_flow_windows_v0.5.0.zip` was made so it can be
+Trainees do **not** need this page. It records how `oss_flow_windows_v0.6.0.zip` was made so it can be
 rebuilt or updated.
 
 ## 1. Build PC
@@ -13,6 +13,9 @@ pacman -S --needed mingw-w64-ucrt-x86_64-verilator mingw-w64-ucrt-x86_64-gcc mak
   mingw-w64-ucrt-x86_64-iverilog mingw-w64-ucrt-x86_64-yosys vim
 ```
 Before installing anything, check the package list with `pacman -S --print`. Pin versions; never update blindly.
+
+v0.6.0 has the same tools as v0.5.0. It was made from the released v0.5.0 ZIP: unpack it, copy this repository's files over it
+(see section 3 for the folders) and add `opt\uvm_fast\shared\`.
 
 ## 2. Downloaded parts (check SHA-256)
 
@@ -112,7 +115,9 @@ files over 100 MB in a repository, while Release files may be up to 2 GB.
 
 At the top of `install_oss_flow.cmd`, change only these settings: `VERSION`, `ZIP_NAME`, `DOWNLOAD_BASE`
 (the download address, which is the one setting to change if the repository moves) and `ZIP_SHA256`.
-Keep CRLF line endings. Attach `install_oss_flow.cmd` to the Release as well.
+Keep CRLF line endings: `sed -i` in MSYS2 or Git Bash removes them, and then the installer runs its steps in the wrong order.
+Check it before publishing: `tr -cd '\r' < install_oss_flow.cmd | wc -c` must give the same number as
+`wc -l < install_oss_flow.cmd`. Attach `install_oss_flow.cmd` to the Release as well.
 
 Run the installer tests before publishing. They use environment variables that trainees never need:
 - `OSSFLOW_NO_PAUSE=1`: don't wait for a key at the end (for scripted tests)

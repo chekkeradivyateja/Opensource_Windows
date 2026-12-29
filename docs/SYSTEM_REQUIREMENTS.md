@@ -6,7 +6,7 @@
 |---|---|---|---|
 | Operating system | Windows 10 (1803 or newer) or 11, **64-bit (x86-64)** | Windows 11 | the tools are 64-bit Windows programs |
 | RAM | **8 GB** | 16 GB | a UVM build needs about **1 to 1.6 GB** (plain build with `FAST=0`: 3.2–3.6 GB) |
-| Free disk | **5 GB** (the installer itself needs 3 GB) | 15 GB | tools 1.3 GB + download 0.42 GB + projects; see the README, section 1.3 |
+| Free disk | **5 GB** (the installer itself needs 3 GB) | 15 GB | tools 1.4 GB + download 0.42 GB + projects; see the README, section 1.3 |
 | CPU | any 64-bit Intel or AMD | 4+ cores | UVM builds use as many cores as the free RAM allows (`JOBS=auto`) |
 | Admin rights | not needed | | everything runs from one folder |
 | Internet | once, to download | | works offline afterwards |
@@ -24,7 +24,7 @@ To check your PC: press **Win + Pause** (or Settings → System → About) and l
 |---|---|
 | PC | Windows 11 Pro (build 26200), Intel Core 3 100U (6 cores), **7.7 GB RAM** |
 | Release ZIP | see the Releases page |
-| Unzipped tools | about **1.3 GB** (about 30,000 files) |
+| Unzipped tools | about **1.4 GB** (about 35,000 files) |
 | Design flow: each step (sim, lint, synth, schematic, FSM) | 1–3 s, peak RAM under 30 MB |
 | Design flow: `make report` (all steps) | about 5 s |
 | SV example: first build + test | about **20 s**, peak RAM **584 MB** |

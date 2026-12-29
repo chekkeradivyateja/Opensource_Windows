@@ -18,7 +18,7 @@ There are three ways to work, and you can mix them freely:
 | `OSS_Flow.cmd` | the **OSS Flow** window: buttons for every step, PASS in green and FAIL in red, coverage reports in the browser |
 | `gvim` / `vi` | editors with Verilog/SystemVerilog colours |
 
-> **Status: v0.5.0 = pilot release.** It is tested on one Windows 11 PC (see [docs/TESTED.md](docs/TESTED.md)).
+> **Status: v0.6.0 = pilot release.** It is tested on one Windows 11 PC (see [docs/TESTED.md](docs/TESTED.md)).
 > It is not yet tested on other trainee laptops. Please report problems (see [Getting help](#getting-help)).
 
 ---
@@ -34,7 +34,7 @@ On other PCs they will differ. Slower disks and antivirus scanning make builds s
 |---|---|---|---|
 | Windows | 10 (version 1803 or newer) or 11, **64-bit** on Intel/AMD | Windows 11 | the tools are 64-bit Windows programs; ARM laptops are not supported |
 | RAM | **8 GB** | **16 GB** | a UVM build needs about **1 to 1.6 GB** (the plain build with `FAST=0`: 3.2–3.6 GB); design and SV flows need less than 1 GB |
-| Free disk | **5 GB** (the installer itself needs 3 GB) | **15 GB** | tools 1.3 GB + download 0.42 GB + your projects (see 1.3) |
+| Free disk | **5 GB** (the installer itself needs 3 GB) | **15 GB** | tools 1.4 GB + download 0.42 GB + your projects (see 1.3) |
 | CPU | any 64-bit Intel/AMD | 4+ cores | the SV flow compiles with one core (`JOBS=1`), the UVM flow with as many as the free RAM allows; only a 6-core CPU was tested |
 | Screen | 1366 × 768 | 1920 × 1080 | the OSS Flow window is about 980 × 760 |
 | Admin rights | **not needed** | | everything stays in one folder and your user folder |
@@ -134,16 +134,16 @@ see [docs/INSTALL.md](docs/INSTALL.md).
 
 **Without visiting GitHub:**
 - Direct link to the installer:
-  <https://github.com/chekkeradivyateja/Opensource_Windows/releases/download/v0.5.0/install_oss_flow.cmd>
-- Classroom: put `install_oss_flow.cmd` and `oss_flow_windows_v0.5.0.zip` together in a shared folder or on a USB
+  <https://github.com/chekkeradivyateja/Opensource_Windows/releases/download/v0.6.0/install_oss_flow.cmd>
+- Classroom: put `install_oss_flow.cmd` and `oss_flow_windows_v0.6.0.zip` together in a shared folder or on a USB
   stick. Double-clicking the installer there uses that ZIP (after checking its SHA-256): no download, no internet.
 
 **Manual:**
 1. Open the **[Releases](https://github.com/chekkeradivyateja/Opensource_Windows/releases)** page and download
-   `oss_flow_windows_v0.5.0.zip` and `oss_flow_windows_v0.5.0.zip.sha256`.
+   `oss_flow_windows_v0.6.0.zip` and `oss_flow_windows_v0.6.0.zip.sha256`.
 2. **Check the download.** In PowerShell, in your Downloads folder:
    ```powershell
-   (Get-FileHash .\oss_flow_windows_v0.5.0.zip -Algorithm SHA256).Hash
+   (Get-FileHash .\oss_flow_windows_v0.6.0.zip -Algorithm SHA256).Hash
    ```
    The result must equal the value in the `.sha256` file (upper or lower case does not matter).
    If it is different, delete the zip and download it again.
@@ -203,6 +203,8 @@ install_oss_flow.cmd       one-click installer (check, download + SHA-256, insta
 OSS_Flow.cmd               starts the OSS Flow window
 Verification_Terminal.cmd  starts the terminal with all tools
 launcher/oss_flow.py       the OSS Flow window (Python, standard library only)
+tools/                     the short commands vrun, svrun, uvmrun and flow, with their tests
+ovf_cov/                   coverage report page and assertion results
 templates/                 Makefile templates: design/, sv/, uvm/, basic/
 uvm_fast/                  quick UVM build: compiles the UVM library once (see its README)
 examples/                  design_seq_det (Verilog FSM), counter, sv_project (SVA + coverage), uvm_project
@@ -212,7 +214,7 @@ licenses/                  licence information for the shipped tools
 VERSIONS.txt               exact version + checksum of every tool in the release bundle
 ```
 
-The tools themselves (about 1.3 GB) are **not** in this repository. They are in the release ZIP.
+The tools themselves (about 1.4 GB) are **not** in this repository. They are in the release ZIP.
 The ZIP also contains the launcher, start scripts, templates, examples, trainee guide and `VERSIONS.txt`.
 
 ## 6. Limits compared with paid tools
@@ -222,8 +224,10 @@ The ZIP also contains the launcher, start scripts, templates, examples, trainee 
   available. Normal agent/env/sequence/scoreboard testbenches work.
 - A UVM build takes seconds, not milliseconds: about 15 s after an edit in the example, about 48 s in a testbench with
   8 agents and a register model.
-- There is no single coverage database or Verdi-style debugger.
-  The HTML line view shows line coverage only; the launcher's code and functional coverage reports show the rest.
+- There is no single coverage database or Verdi-style debugger. The coverage page (`make covhtml`) shows code coverage,
+  covergroups and assertions together.
+- Assertion results (PASS / FAIL / INACTIVE) in the waveform: with `flow assert`, `svrun -a`, `uvmrun -a` or the **Assertions**
+  button. Properties with `if` or `case` and assertions in classes get no line.
 
 More: [docs/TRAINEE_GUIDE.md#limits-compared-with-paid-tools-vcs-questa-verdi](docs/TRAINEE_GUIDE.md).
 

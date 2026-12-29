@@ -18,10 +18,10 @@ rem                     backup name (your projects are never touched)
 rem ==========================================================================
 
 rem ----- release settings: the only lines to change for a new release -----
-set "VERSION=v0.5.0"
-set "ZIP_NAME=oss_flow_windows_v0.5.0.zip"
-set "DOWNLOAD_BASE=https://github.com/chekkeradivyateja/Opensource_Windows/releases/download/v0.5.0"
-set "ZIP_SHA256=c55626deb33e8fccb7c4dd4863b95f33a60b24a3a913d88fa4eea8b9db9320ac"
+set "VERSION=v0.6.0"
+set "ZIP_NAME=oss_flow_windows_v0.6.0.zip"
+set "DOWNLOAD_BASE=https://github.com/chekkeradivyateja/Opensource_Windows/releases/download/v0.6.0"
+set "ZIP_SHA256=edca7dd5831699acacb006a91596926fab4cc1e1a2051d1d30d9a2d5acbc51e6"
 set "DEFAULT_DIR=C:\oss_flow_bundle"
 set "MIN_FREE_GB=3"
 set "MIN_BUILD=17134"
@@ -349,7 +349,7 @@ if not defined RAM10 (
   call :warn "Could not read the RAM size"
 ) else (
   set /a RAMGB=RAM10/10, RAMDEC=RAM10%%10
-  if !RAM10! GEQ 70 (call :pass "RAM !RAMGB!.!RAMDEC! GB") else (call :warn "RAM !RAMGB!.!RAMDEC! GB: design and SV flows work; UVM builds need about 4 GB free [8 GB PC recommended]")
+  if !RAM10! GEQ 70 (call :pass "RAM !RAMGB!.!RAMDEC! GB") else (call :warn "RAM !RAMGB!.!RAMDEC! GB: design and SV flows work; UVM builds need about 1 to 1.6 GB free [8 GB PC recommended]")
 )
 
 if not "%DIR%"=="%DIR: =%" (

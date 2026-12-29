@@ -1,5 +1,5 @@
 Open-source Verilog design + verification flow for Windows (64-bit)
-Bundle build: release v0.5.0, 9 Dec 2026 (pre-release for the trainee pilot)
+Bundle build: release v0.6.0, 29 Dec 2026 (pre-release for the trainee pilot)
 
 Tool                Version                      Source
 ------------------  ---------------------------  ------------------------------------------------------------
@@ -28,6 +28,9 @@ vim / vi            9.2.1373                     MSYS2 vim 9.2.1373-1 (terminal 
 gvim                9.2.1398                     github.com/vim/vim-win32-installer gvim_9.2.1398_x64.zip
                                                  sha256 0161b9deb47f10c788e9965e1b2ca96604a2b0aed9e68b99c562ba806d8f3566
                                                  (= GitHub release digest); install.exe/uninstall.exe not shipped
+Quick UVM build     this repository, uvm_fast\   opt\uvm_fast (with the ready-compiled UVM library in shared\)
+Short commands      this repository, tools\      vrun, svrun, uvmrun, flow (usr\bin)
+Coverage page       this repository, ovf_cov\    opt\ovf_cov
 MSYS2 runtime       (msys-2.0.dll, bash, sed,    MSYS2 base system, trimmed: no pacman, no docs/locales,
                      grep, coreutils, gawk)      no GHDL/LLVM/Ada, no Python test suite
 

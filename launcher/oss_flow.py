@@ -4849,18 +4849,18 @@ def selftest(workdir, with_uvm):
     import time
     stop_dir = work / "stop_test" / "sim"
     stop_dir.mkdir(parents=True)
-    (stop_dir / "Makefile").write_text("long:\n\t@echo started; sleep 300; echo should-not-print\n", newline="\n")
+    (stop_dir / "Makefile").write_text("long:\n\t@cp /usr/bin/sleep.exe oss_stop.exe; echo started; ./oss_stop.exe 300; echo should-not-print\n", newline="\n")
 
-    def sleeps():
-        r = subprocess.run(["tasklist", "/FI", "IMAGENAME eq sleep.exe", "/NH"], capture_output=True, text=True)
-        return r.stdout.lower().count("sleep.exe")
+    def sleeps():               # own program name: another sleep.exe on the PC must not count
+        r = subprocess.run(["tasklist", "/FI", "IMAGENAME eq oss_stop.exe", "/NH"], capture_output=True, text=True)
+        return r.stdout.lower().count("oss_stop.exe")
     base = sleeps()
     proc, job = start_make(stop_dir, "long")
     time.sleep(4)
     running = sleeps() - base
     job.kill()
     time.sleep(2)
-    check("stop: run was going before Stop", running >= 1, "{} sleep.exe".format(running))
+    check("stop: run was going before Stop", running >= 1, "{} oss_stop.exe".format(running))
     check("stop: make and its child ended", proc.poll() is not None and sleeps() - base == 0,
           "left: {}".format(sleeps() - base))
     job.close()
