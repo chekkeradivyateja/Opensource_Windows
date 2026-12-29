@@ -150,7 +150,7 @@ Your projects in `vlsi_work` are not affected. Delete the old folder once the ne
 ## 8. Uninstall
 
 - **Installer:** run `install_oss_flow.cmd --uninstall` and type `yes`. It removes the shortcuts and moves the
-  tools folder to `C:\oss_flow_bundle_removed_<date>`. Delete that folder yourself to free about 1.3 GB.
+  tools folder to `C:\oss_flow_bundle_removed_<date>`. Delete that folder yourself to free about 1.4 GB.
 - **Manual:** delete the folder `C:\oss_flow_bundle` and your shortcuts.
 
 Your projects in `C:\Users\<you>\vlsi_work` stay either way; delete them too if you no longer need them. Nothing else

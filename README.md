@@ -21,6 +21,8 @@ There are three ways to work, and you can mix them freely:
 > **Status: v0.6.0 = pilot release.** It is tested on one Windows 11 PC (see [docs/TESTED.md](docs/TESTED.md)).
 > It is not yet tested on other trainee laptops. Please report problems (see [Getting help](#getting-help)).
 
+The Ubuntu version of this flow: [Opensource_Ubuntu](https://github.com/chekkeradivyateja/Opensource_Ubuntu).
+
 ---
 
 ## 1. System requirements
@@ -129,6 +131,8 @@ following:
 4. creates desktop shortcuts
 5. runs a self-test
 
+Known fault of v0.6.0: the self-test can report one false failure, see [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md).
+
 It needs no admin rights and deletes nothing. Options include `--check`, offline `--zip FILE` and `--uninstall`;
 see [docs/INSTALL.md](docs/INSTALL.md).
 
@@ -189,7 +193,8 @@ then click **Simulate**, **Waveform**, **Lint**, **Synthesize**, **Schematic**, 
 | Yosys | 0.66 | synthesis, schematics, FSM extraction |
 | Graphviz | 16.1.2 | drawing schematics and FSM diagrams |
 | Surfer | 0.7.0 | waveform viewer (VCD, FST) |
-| lcov / genhtml | 1.16 | HTML line-coverage report |
+| lcov / genhtml | 1.16 | plain HTML line-coverage report |
+| Coverage page (`ovf_cov`) | this repository | one HTML page: code coverage, covergroups, assertions, missed lines |
 | GCC / make / Python / z3 / perl | 16.2.0 / 4.4.1 / 3.14.10 / 4.16.0 / 5.44.0 | needed by Verilator and the flow |
 | gvim / vim (vi) | 9.2 | code editors |
 

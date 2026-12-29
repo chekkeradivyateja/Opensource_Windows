@@ -461,7 +461,7 @@ make covopen
 - The text summary shows line, toggle, branch and expression coverage (code coverage) and
   covergroup coverage (functional coverage).
 - Details are in `cov_report.txt`, `cov_annot/` (lines never hit are marked `%00`) and `cov_covergroup/`.
-- `make covopen` shows the HTML report (line coverage) in the browser.
+- `make covhtml`, then `make covopen`, shows the coverage page in the browser: code coverage, covergroups with every bin, and the missed lines.
 
 ### B6. Assertions (SVA)
 
@@ -578,6 +578,6 @@ Copy `/templates/uvm/Makefile` into your `sim/` folder and edit the `EDIT HERE` 
 - Verilator is 2-state: there are no X or Z values in simulation.
 - UVM runs without its C (DPI) part. Register backdoor access and regular-expression matching in
   `uvm_config_db` are not available. Normal agent/env/scoreboard testbenches work.
-- The HTML coverage report shows line coverage. Other coverage types are in `cov_report.txt`.
+- Coverage results are the coverage page (`cov_html/index.html`) and the text report `cov_report.txt`.
 - There is no single coverage database or debugger like Verdi.
 - UVM builds take 15 s to about a minute after an edit, depending on the size of the testbench.
